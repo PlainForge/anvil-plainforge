@@ -2494,7 +2494,7 @@ input[type='date'].input {
   gap: 6px;
   transition: border-color 0.15s, box-shadow 0.2s, opacity 0.15s;
 }
-.task-card[draggable='true'] {
+.task-card.movable {
   cursor: grab;
 }
 .task-card:hover {
@@ -2555,8 +2555,151 @@ input[type='date'].input {
 .due.overdue {
   color: var(--danger);
 }
-.column-switch {
-  display: none;
+/* Card being dragged: follows the pointer above everything else */
+.drag-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 90;
+  pointer-events: none;
+  box-shadow: var(--shadow-lg);
+  border-color: var(--accent);
+  opacity: 0.96;
+}
+body.card-dragging,
+body.card-dragging * {
+  cursor: grabbing !important;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.task-card.movable,
+.task-row.movable {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* List view: rows grouped by status */
+.task-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 24px calc(28px + var(--safe-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.task-group {
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  transition: border-color 0.15s, background-color 0.15s;
+}
+.task-group.drop {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.task-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 11px 14px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+  border-radius: 14px;
+}
+.task-group-head h3 {
+  font-size: 13px;
+  font-weight: 700;
+}
+.group-caret {
+  color: var(--text-3);
+  transition: transform 0.15s var(--ease);
+}
+.group-caret.open {
+  transform: rotate(90deg);
+}
+.task-group-body {
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+}
+.task-group-body .column-empty {
+  margin: 10px;
+}
+.task-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 52px;
+  padding: 8px 14px 8px 37px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  cursor: pointer;
+  transition: background-color 0.15s, opacity 0.15s;
+}
+.task-row:last-child {
+  border-bottom: none;
+  border-radius: 0 0 14px 14px;
+}
+.task-row:hover {
+  background: var(--surface-2);
+}
+.task-row.movable {
+  cursor: grab;
+}
+.task-row.dragging {
+  opacity: 0.45;
+}
+.task-row-main {
+  flex: 1;
+  min-width: 0;
+}
+.task-row-main .task-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-row-desc {
+  font-size: 12.5px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.task-row-people {
+  display: inline-flex;
+  justify-content: flex-end;
+  min-width: 56px;
+}
+.task-row-status {
+  display: inline-flex;
+  justify-content: flex-end;
+  min-width: 128px;
+  cursor: default;
+}
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-2);
 }
 .task-form {
   display: grid;
@@ -3142,7 +3285,13 @@ a.project-row:hover {
     inset: 0;
     width: 100%;
     transition: transform 0.34s var(--ease), opacity 0.34s var(--ease);
-    will-change: transform;
+    /* No permanent will-change: iOS keeps such layers as a cached bitmap and can leave the text
+       blurry after the slide (rendered at a fractional offset). The transition is still GPU-composited. */
+  }
+  /* The resting screen sits exactly on the pixel grid so its text is re-rendered sharp. */
+  .at-home .sidebar,
+  .at-detail .main {
+    transform: none;
   }
   .sidebar {
     border-right: none;
@@ -3235,58 +3384,59 @@ a.project-row:hover {
     flex-basis: 100%;
   }
 
-  /* Task board shows one column at a time with a switcher */
-  .column-switch {
-    display: flex;
-    gap: 6px;
-    padding: 0 14px 10px;
-    overflow-x: auto;
-    flex-shrink: 0;
-  }
-  .col-tab {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    height: 34px;
-    padding: 0 12px;
-    border-radius: 10px;
-    border: 1px solid var(--border);
-    background: var(--surface);
-    font-weight: 600;
-    font-size: 13px;
-    color: var(--text-2);
-    white-space: nowrap;
-    cursor: pointer;
-    transition: background-color 0.15s, color 0.15s, border-color 0.15s;
-  }
-  .col-tab.active {
-    color: var(--text);
-    border-color: var(--border-strong);
-    background: var(--surface-3);
-  }
-  .col-tab .col-count {
-    margin-left: 0;
-  }
+  /* Task board: swipe between full-width columns; long-press a card to drag it */
   .board {
     display: flex;
+    gap: 10px;
     padding: 0 14px calc(16px + var(--safe-bottom));
-    overflow: hidden;
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    scroll-padding: 0 14px;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+  .board::-webkit-scrollbar {
+    display: none;
+  }
+  body.card-dragging .board {
+    scroll-snap-type: none;
   }
   .column {
-    display: none;
-    flex: 1;
-    background: transparent;
-    border: none;
-  }
-  .column.mobile-active {
-    display: flex;
-    animation: fade-in 0.2s var(--ease);
-  }
-  .column-head {
-    display: none;
+    flex: 0 0 min(86vw, 360px);
+    scroll-snap-align: start;
   }
   .column-body {
-    padding: 0 0 72px;
+    padding: 4px 8px 72px;
+  }
+  .toolbar .seg-text {
+    display: none;
+  }
+  .toolbar .seg-option {
+    padding: 0 10px;
+  }
+
+  /* Task list: meta wraps under the title */
+  .task-list {
+    padding: 0 14px calc(84px + var(--safe-bottom));
+  }
+  .task-row {
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    padding: 10px 12px 10px 14px;
+  }
+  .task-row-main {
+    flex-basis: 100%;
+  }
+  .task-row-meta {
+    flex: 1;
+    gap: 8px;
+  }
+  .task-row-people {
+    min-width: 0;
+    margin-left: auto;
+  }
+  .task-row-status {
+    min-width: 0;
   }
 
   .modal-backdrop {
@@ -3699,6 +3849,29 @@ a.project-row:hover {
 .swatch-default.selected {
   box-shadow: 0 0 0 2px var(--text-3);
 }
+.swatch-none {
+  background: linear-gradient(135deg, transparent 46%, var(--danger) 46%, var(--danger) 54%, transparent 54%), var(--surface-3);
+  color: transparent;
+}
+.tool-option-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.link-menu {
+  width: min(320px, calc(100vw - 16px));
+  padding: 10px;
+}
+.link-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.link-form-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 
 /* Note document */
 .note-scroll {
@@ -3792,6 +3965,50 @@ a.project-row:hover {
 }
 .note-content a {
   color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.note-content em {
+  font-style: italic;
+}
+.note-content u {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.note-content s {
+  text-decoration: line-through;
+}
+.note-content u s,
+.note-content s u {
+  text-decoration: underline line-through;
+}
+.note-content span[style*='background-color'] {
+  padding: 0.05em 0.1em;
+  border-radius: 3px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.note-content code {
+  padding: 0.1em 0.35em;
+  border-radius: 5px;
+  background: var(--surface-3);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88em;
+}
+.note-content blockquote {
+  margin: 0.6em 0;
+  padding: 0.1em 0 0.1em 1em;
+  border-left: 3px solid var(--border-strong);
+  color: var(--text-2);
+}
+.note-content hr {
+  margin: 1.2em 0;
+  border: none;
+  border-top: 1px solid var(--border-strong);
+}
+.note-content hr.ProseMirror-selectednode {
+  border-top-color: var(--accent);
 }
 .note-content p.is-editor-empty:first-child::before {
   content: attr(data-placeholder);

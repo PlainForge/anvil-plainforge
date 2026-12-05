@@ -15,13 +15,14 @@ export default function Segmented({ options, value, onChange, disabled = false, 
             role="radio"
             aria-checked={active}
             className={`seg-option ${active ? 'active' : ''}`}
+            title={o.label}
             onClick={() => !disabled && onChange(o.value)}
             disabled={disabled}
           >
             {active && <motion.span layoutId={`seg-${id}`} className="seg-pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />}
             <span className="seg-label">
               {Icon && <Icon size={15} />}
-              {o.label}
+              <span className="seg-text">{o.label}</span>
             </span>
           </button>
         );

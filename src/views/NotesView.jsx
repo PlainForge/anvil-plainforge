@@ -3,7 +3,8 @@ import { NavLink, useNavigate, useParams } from 'react-router';
 import { collection, deleteDoc, doc, orderBy, query, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import { Color, FontSize, TextStyle } from '@tiptap/extension-text-style';
+import { BackgroundColor, Color, FontSize, TextStyle } from '@tiptap/extension-text-style';
+import TextAlign from '@tiptap/extension-text-align';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { Placeholder } from '@tiptap/extensions';
 import { ChevronLeft, FileX, NotebookPen, Plus, Trash2 } from 'lucide-react';
@@ -187,11 +188,18 @@ function NoteEditor({ note }) {
 
   const editor = useEditor({
     extensions: [
-      // No headings, code or quotes: formatting is limited to bold, size, color and lists (and no font changes).
-      StarterKit.configure({ heading: false, code: false, codeBlock: false, blockquote: false, horizontalRule: false }),
+      // No headings or code blocks (size covers headings) and no font changes.
+      StarterKit.configure({
+        heading: false,
+        codeBlock: false,
+        // Authors click links to edit them; readers click to open them.
+        link: { openOnClick: !isOwner, autolink: true, defaultProtocol: 'https' },
+      }),
       TextStyle,
       Color,
+      BackgroundColor,
       FontSize,
+      TextAlign.configure({ types: ['paragraph'] }),
       TaskList,
       TaskItem.configure({ nested: true }),
       Placeholder.configure({ placeholder: isOwner ? 'Start writing your idea…' : '' }),
