@@ -1,0 +1,193 @@
+rules_version = '2';
+
+// Roles live in users/{uid}.role: 'owner' | 'coowner' | 'contributor'.
+// - 'owner' can only be set from the Firebase console (no client may write it).
+// - Owners can switch other users between 'coowner' and 'contributor'.
+// - New users are created as 'contributor' by the verifyMembership Cloud Function.
+// Every request also requires the `member` custom claim, which is granted only after
+// the Cloud Function has confirmed GitHub organization membership.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function authed() {
+      return request.auth != null && request.auth.token.member == true;
+    }
+    function meRef() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+    function me() {
+      return get(meRef()).data;
+    }
+    function active() {
+      return authed() && exists(meRef()) && me().removed != true;
+    }
+    function isOwner() {
+      return active() && me().role == 'owner';
+    }
+    function isManager() {
+      return active() && me().role in ['owner', 'coowner'];
+    }
+    function inProject(pid) {
+      return isManager()
+        || (active() && request.auth.uid in get(/databases/$(database)/documents/projects/$(pid)).data.members);
+    }
+    function changed() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+    function isStr(v, min, max) {
+      return v is string && v.size() >= min && v.size() <= max;
+    }
+    function validNewMessage() {
+      return request.resource.data.keys().hasOnly(['text', 'authorId', 'createdAt'])
+        && request.resource.data.authorId == request.auth.uid
+        && isStr(request.resource.data.text, 1, 4000)
+        && request.resource.data.createdAt == request.time;
+    }
+    function validMessageEdit() {
+      return resource.data.authorId == request.auth.uid
+        && changed().hasOnly(['text', 'editedAt'])
+        && isStr(request.resource.data.text, 1, 4000);
+    }
+
+    match /users/{uid} {
+      allow read: if active();
+      allow create, delete: if false;
+      allow update: if active() && (
+        (request.auth.uid == uid
+          && changed().hasOnly(['displayName', 'online', 'lastActive'])
+          && isStr(request.resource.data.displayName, 1, 40))
+        || (isOwner()
+          && uid != request.auth.uid
+          && resource.data.role != 'owner'
+          && changed().hasOnly(['role'])
+          && request.resource.data.role in ['coowner', 'contributor'])
+      );
+    }
+
+    match /leaveRequests/{uid} {
+      allow read: if active() && (request.auth.uid == uid || isOwner());
+      allow create: if active()
+        && request.auth.uid == uid
+        && request.resource.data.uid == uid
+        && request.resource.data.status == 'pending'
+        && (!('reason' in request.resource.data) || isStr(request.resource.data.reason, 0, 1000));
+      allow delete: if active() && request.auth.uid == uid;
+      allow update: if false; // resolved by the resolveLeaveRequest Cloud Function
+    }
+
+    // Notes: every member can read every note (they can't be locked); only the author edits.
+    // `content` is editor HTML, rendered only through the editor's schema (never as raw HTML).
+    match /notes/{nid} {
+      function validNote() {
+        return isStr(request.resource.data.title, 0, 200)
+          && isStr(request.resource.data.content, 0, 300000)
+          && isStr(request.resource.data.text, 0, 20000)
+          && request.resource.data.updatedAt == request.time;
+      }
+      allow read: if active();
+      allow create: if active()
+        && request.resource.data.keys().hasOnly(['title', 'content', 'text', 'createdBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && validNote();
+      allow update: if active()
+        && resource.data.createdBy == request.auth.uid
+        && changed().hasOnly(['title', 'content', 'text', 'updatedAt'])
+        && validNote();
+      allow delete: if active() && (resource.data.createdBy == request.auth.uid || isManager());
+    }
+
+    match /projects/{pid} {
+      allow read: if active();
+      allow create: if isManager()
+        && request.resource.data.type in ['content', 'roblox', 'webapp']
+        && isStr(request.resource.data.name, 1, 80)
+        && request.resource.data.members is list
+        && request.resource.data.createdBy == request.auth.uid;
+      allow update: if isManager()
+        && request.resource.data.type == resource.data.type
+        && isStr(request.resource.data.name, 1, 80)
+        && request.resource.data.members is list;
+      allow delete: if isManager();
+
+      // Content library entries (videos / images)
+      match /items/{iid} {
+        allow read: if inProject(pid);
+        allow create: if inProject(pid)
+          && request.resource.data.createdBy == request.auth.uid
+          && isStr(request.resource.data.title, 1, 140)
+          && isStr(request.resource.data.driveLink, 1, 2000);
+        allow update: if (inProject(pid)
+            && (isManager() || resource.data.createdBy == request.auth.uid)
+            && request.resource.data.createdBy == resource.data.createdBy
+            && isStr(request.resource.data.title, 1, 140)
+            && isStr(request.resource.data.driveLink, 1, 2000))
+          // Anyone in the project can add a new version (new link + notes); the old one is archived.
+          || (inProject(pid)
+            && changed().hasOnly(['driveLink', 'prompt', 'version', 'versionBy', 'versionAt', 'updatedAt'])
+            && request.resource.data.version == resource.data.get('version', 1) + 1
+            && request.resource.data.versionBy == request.auth.uid
+            && isStr(request.resource.data.driveLink, 1, 2000)
+            && isStr(request.resource.data.get('prompt', ''), 0, 8000));
+        allow delete: if inProject(pid)
+          && (isManager() || resource.data.createdBy == request.auth.uid);
+
+        match /comments/{cid} {
+          allow read: if inProject(pid);
+          allow create: if inProject(pid) && validNewMessage();
+          allow update: if inProject(pid) && validMessageEdit();
+          allow delete: if inProject(pid) && (isManager() || resource.data.authorId == request.auth.uid);
+        }
+
+        // Earlier versions of the item; the item document itself is always the latest version.
+        match /versions/{vid} {
+          allow read: if inProject(pid);
+          allow create: if inProject(pid)
+            && request.resource.data.archivedBy == request.auth.uid
+            && request.resource.data.number is int
+            && request.resource.data.number >= 1
+            && isStr(request.resource.data.driveLink, 1, 2000)
+            && isStr(request.resource.data.get('prompt', ''), 0, 8000);
+          allow update: if false;
+          allow delete: if inProject(pid)
+            && (isManager() || get(/databases/$(database)/documents/projects/$(pid)/items/$(iid)).data.createdBy == request.auth.uid);
+        }
+      }
+
+      // Task board (Roblox game / Web application projects)
+      match /tasks/{tid} {
+        allow read: if inProject(pid);
+        allow create: if isManager()
+          && isStr(request.resource.data.title, 1, 200)
+          && request.resource.data.status in ['todo', 'inprogress', 'done']
+          && request.resource.data.assignees is list
+          && request.resource.data.createdBy == request.auth.uid;
+        allow update: if (isManager()
+            && isStr(request.resource.data.title, 1, 200)
+            && request.resource.data.status in ['todo', 'inprogress', 'done']
+            && request.resource.data.assignees is list)
+          || (inProject(pid)
+            && request.auth.uid in resource.data.assignees
+            && changed().hasOnly(['status', 'updatedAt', 'completedAt'])
+            && request.resource.data.status in ['todo', 'inprogress', 'done']);
+        allow delete: if isManager();
+
+        match /comments/{cid} {
+          allow read: if inProject(pid);
+          allow create: if inProject(pid) && validNewMessage();
+          allow update: if inProject(pid) && validMessageEdit();
+          allow delete: if inProject(pid) && (isManager() || resource.data.authorId == request.auth.uid);
+        }
+      }
+
+      // Project group chat
+      match /messages/{mid} {
+        allow read: if inProject(pid);
+        allow create: if inProject(pid) && validNewMessage();
+        allow update: if inProject(pid) && validMessageEdit();
+        allow delete: if inProject(pid) && (isManager() || resource.data.authorId == request.auth.uid);
+      }
+    }
+  }
+}

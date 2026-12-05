@@ -1,0 +1,16 @@
+node_modules
+dist
+.env
+.env.local
+.env.*.local
+*.log
+.firebase
+functions/node_modules
+functions/.env.local
+.DS_Store
+firestore-debug.log
+firebase-debug.log
+ui-debug.log
+
+# Private keys (GitHub App key belongs in Firebase Secret Manager, never in git)
+*.pem

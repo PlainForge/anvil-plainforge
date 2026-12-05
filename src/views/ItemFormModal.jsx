@@ -1,0 +1,185 @@
+import { useEffect, useState } from 'react';
+import { addDoc, collection, doc, getDocs, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore';
+import { Film, Image as ImageIcon, Trash2 } from 'lucide-react';
+import { db } from '../firebase';
+import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
+import { PLATFORMS } from '../lib/constants';
+import { driveFileId } from '../lib/drive';
+import { todayISO } from '../lib/time';
+import Modal, { ConfirmModal } from '../components/Modal';
+import Segmented from '../components/Segmented';
+import Select, { ColorDot } from '../components/Select';
+import { Thumbnail } from './ContentLibrary';
+
+const empty = { title: '', kind: 'video', driveLink: '', platform: 'youtube', posted: false, postedDate: '', postUrl: '', prompt: '' };
+
+export default function ItemFormModal({ open, onClose, project, item, onDeleted }) {
+  const { user } = useAuth();
+  const toast = useToast();
+  const [form, setForm] = useState(empty);
+  const [saving, setSaving] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  useEffect(() => {
+    if (open) setForm(item ? { ...empty, ...item } : empty);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const fileId = driveFileId(form.driveLink);
+  const linkInvalid = form.driveLink.trim() && !fileId;
+
+  const save = async (e) => {
+    e?.preventDefault();
+    if (!form.title.trim() || !form.driveLink.trim() || linkInvalid) return;
+    setSaving(true);
+    try {
+      const data = {
+        title: form.title.trim().slice(0, 140),
+        kind: form.kind,
+        driveLink: form.driveLink.trim(),
+        platform: form.platform,
+        posted: form.posted,
+        postedDate: form.posted ? form.postedDate || todayISO() : null,
+        postedBy: form.posted ? (item?.posted && item.postedBy ? item.postedBy : user.uid) : null,
+        postUrl: form.posted ? form.postUrl.trim() : '',
+        prompt: form.prompt.trim().slice(0, 8000),
+        updatedAt: serverTimestamp(),
+      };
+      if (item) {
+        await updateDoc(doc(db, 'projects', project.id, 'items', item.id), data);
+        toast.success('Saved');
+      } else {
+        await addDoc(collection(db, 'projects', project.id, 'items'), { ...data, createdBy: user.uid, createdAt: serverTimestamp() });
+        toast.success('Video added');
+      }
+      onClose();
+    } catch (err) {
+      toast.error(err);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const remove = async () => {
+    setSaving(true);
+    try {
+      // Remove earlier versions together with the item.
+      const itemRef = doc(db, 'projects', project.id, 'items', item.id);
+      const versions = await getDocs(collection(itemRef, 'versions'));
+      const batch = writeBatch(db);
+      versions.forEach((v) => batch.delete(v.ref));
+      batch.delete(itemRef);
+      await batch.commit();
+      toast.success('Deleted');
+      setConfirmDelete(false);
+      onClose();
+      onDeleted?.();
+    } catch (err) {
+      toast.error(err);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      <Modal
+        open={open}
+        onClose={onClose}
+        title={item ? 'Edit item' : 'Add video'}
+        size="lg"
+        footer={
+          <>
+            {item && (
+              <button className="btn btn-danger-ghost mr-auto" onClick={() => setConfirmDelete(true)} disabled={saving}>
+                <Trash2 size={16} /> Delete
+              </button>
+            )}
+            <button className="btn btn-ghost" onClick={onClose}>
+              Cancel
+            </button>
+            <button className="btn btn-primary" onClick={save} disabled={saving || !form.title.trim() || !form.driveLink.trim() || linkInvalid}>
+              {saving ? 'Saving…' : item ? 'Save changes' : 'Add'}
+            </button>
+          </>
+        }
+      >
+        <form className="item-form" onSubmit={save}>
+          <div className="item-form-preview">
+            <div className="media-thumb">
+              <Thumbnail key={fileId} link={form.driveLink} kind={form.kind} />
+            </div>
+            <p className="muted small">{fileId ? 'Preview from Google Drive. Make sure the file is shared with the team.' : 'Paste a Google Drive link to see a preview.'}</p>
+          </div>
+          <div className="form">
+            <label className="field">
+              <span className="label">Title</span>
+              <input className="input" value={form.title} onChange={set('title')} maxLength={140} required autoFocus />
+            </label>
+            <div className="field">
+              <span className="label">Type</span>
+              <Segmented
+                value={form.kind}
+                onChange={(kind) => setForm((f) => ({ ...f, kind }))}
+                options={[
+                  { value: 'video', label: 'Video', icon: Film },
+                  { value: 'image', label: 'Image', icon: ImageIcon },
+                ]}
+              />
+            </div>
+            <label className="field">
+              <span className="label">Google Drive link</span>
+              <input className={`input ${linkInvalid ? 'invalid' : ''}`} type="url" value={form.driveLink} onChange={set('driveLink')} placeholder="https://drive.google.com/file/d/…/view" required />
+              {linkInvalid && <span className="field-error">That doesn't look like a Google Drive file link.</span>}
+            </label>
+            <div className="field">
+              <span className="label">Social media platform</span>
+              <Select
+                value={form.platform}
+                onChange={(platform) => setForm((f) => ({ ...f, platform }))}
+                ariaLabel="Social media platform"
+                options={Object.entries(PLATFORMS).map(([k, p]) => ({ value: k, label: p.label, icon: <ColorDot color={p.color} /> }))}
+              />
+            </div>
+            <div className="field">
+              <span className="label">Posted</span>
+              <Segmented
+                value={form.posted ? 'yes' : 'no'}
+                onChange={(v) => setForm((f) => ({ ...f, posted: v === 'yes', postedDate: v === 'yes' ? f.postedDate || todayISO() : f.postedDate }))}
+                options={[
+                  { value: 'no', label: 'No' },
+                  { value: 'yes', label: 'Yes' },
+                ]}
+              />
+            </div>
+            {form.posted && (
+              <div className="field-row">
+                <label className="field">
+                  <span className="label">Posted on</span>
+                  <input className="input" type="date" value={form.postedDate || ''} onChange={set('postedDate')} />
+                </label>
+                <label className="field grow">
+                  <span className="label">
+                    Post link <span className="optional">optional</span>
+                  </span>
+                  <input className="input" type="url" value={form.postUrl || ''} onChange={set('postUrl')} placeholder="https://youtube.com/shorts/…" />
+                </label>
+              </div>
+            )}
+            <label className="field">
+              <span className="label">
+                Notes / Prompt <span className="optional">optional</span>
+              </span>
+              <textarea className="input" rows={4} value={form.prompt} onChange={set('prompt')} placeholder="Notes about this version, or the prompt used to generate it" />
+            </label>
+          </div>
+        </form>
+      </Modal>
+      <ConfirmModal open={confirmDelete} onClose={() => setConfirmDelete(false)} onConfirm={remove} busy={saving} danger title="Delete this item?" confirmLabel="Delete">
+        “{item?.title}” and its discussion will be removed from the library. The file in Google Drive is not affected.
+      </ConfirmModal>
+    </>
+  );
+}
