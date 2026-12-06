@@ -117,6 +117,48 @@ VITE_USE_EMULATORS=true VITE_FIREBASE_PROJECT_ID=demo-anvil-plainforge VITE_FIRE
 
 The emulators can't reach GitHub, so in the browser console sign in with a printed token: `await __apfDevSignIn('<token>')`. This hook only exists when `VITE_USE_EMULATORS=true`.
 
+### Tests
+
+```bash
+npm test        # security tests: Firestore rules + Cloud Functions, in the emulators (needs Java 21+)
+npm run check   # functions syntax check + production build + npm test (what CI runs)
+```
+
+`npm test` starts the emulators, seeds them with `scripts/seed-emulator.mjs` and runs `tests/*.test.mjs` with Node's built-in test runner. When you change `firestore.rules` or the functions' permission checks, add or adjust a test in `tests/security.test.mjs`.
+
+## Continuous deployment
+
+`.github/workflows/ci-deploy.yml` runs on GitHub Actions:
+
+- **Pull requests into `main`:** the checks run (functions syntax, production build, security tests).
+- **Pushes to `main`:** the same checks, and if they all pass, `npm run deploy` publishes hosting, Firestore rules/indexes and functions. A failing check means nothing is deployed.
+- **Actions → Checks and deploy → Run workflow:** runs the same pipeline by hand.
+
+Configuration used by CI lives in the repo and holds no secrets:
+
+- `.env.production`: the Firebase web config (it ships in the public JavaScript anyway). Your local `.env.local` still takes precedence on your machine.
+- `functions/.env.anvil-plainforge`: function settings for production. `functions/.env.demo-anvil-plainforge` holds the ones for the emulators and tests.
+
+**One-time setup: give GitHub permission to deploy.**
+
+1. In [Google Cloud → IAM → Service accounts](https://console.cloud.google.com/iam-admin/serviceaccounts?project=anvil-plainforge), create a service account such as `github-deploy`.
+2. Grant it these roles on the project:
+   - Firebase Admin
+   - Cloud Functions Admin
+   - Cloud Run Admin
+   - Artifact Registry Administrator
+   - Secret Manager Admin
+   - Service Account User
+   - Service Usage Consumer
+
+   If a deploy fails naming a missing permission, add the role that grants it.
+3. Open the service account → **Keys → Add key → JSON**. A key file downloads.
+4. In the GitHub repo, go to **Settings → Environments → New environment**, name it `production`, and add an environment secret `FIREBASE_SERVICE_ACCOUNT` containing the whole JSON file. Then delete the downloaded file.
+   - Optional: under that environment's **Deployment protection rules**, add required reviewers so each deploy waits for approval.
+5. Recommended: in **Settings → Rules → Rulesets**, require pull requests and the **Build and test** check for `main`, so untested code can't reach production.
+
+The deploy runs without `--force`. If a change removes a Cloud Function, the deploy stops instead of deleting it in production. Run `firebase deploy --only functions --force` yourself once you have confirmed the removal.
+
 ## Installing on a phone
 
 - **iOS:** open the site in Safari, then *Share → Add to Home Screen*. It runs full-screen. Sign-in uses a redirect in this mode, which is why the auth domain must be the domain the app is served from.

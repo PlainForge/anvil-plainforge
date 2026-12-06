@@ -1,0 +1,104 @@
+# Checks every pull request into main, and deploys main to Firebase once the checks pass.
+#
+#   Pull request → checks only (functions syntax, production build, security tests in the emulators)
+#   Push to main → the same checks, then `npm run deploy` (hosting, Firestore rules/indexes, functions)
+#
+# One-time setup: see README > Continuous deployment (needs the FIREBASE_SERVICE_ACCOUNT secret).
+name: Checks and deploy
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch: # "Run workflow" button: checks, then deploys if run on main
+
+permissions:
+  contents: read
+
+# A newer push to the same PR cancels the older run. Deploys never cancel each other (see below).
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    name: Build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            functions/package-lock.json
+
+      # The Firestore emulator runs on Java.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --prefix functions
+
+      - name: Check Cloud Functions syntax
+        run: npm run check:functions
+
+      - name: Production build
+        run: npm run build
+
+      - name: Cache Firebase emulators
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/firebase/emulators
+          key: firebase-emulators-${{ hashFiles('package-lock.json') }}
+
+      - name: Security tests (Firestore rules + Cloud Functions in the emulators)
+        run: npm test
+
+  deploy:
+    name: Deploy to Firebase
+    needs: checks
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Add required reviewers to this environment in GitHub if deploys should wait for approval.
+    environment:
+      name: production
+      url: https://anvil-plainforge.web.app
+    # Deploys run one at a time, in order; a running deploy is never cancelled halfway.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            functions/package-lock.json
+
+      # The Firebase CLI loads the functions source to find what to deploy, so it needs their packages.
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --prefix functions
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v3
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+
+      # Without --force, a deploy that would delete a Cloud Function fails instead of deleting it.
+      - name: Deploy (npm run deploy)
+        run: npm run deploy -- --project anvil-plainforge --non-interactive

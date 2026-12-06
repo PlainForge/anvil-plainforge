@@ -7,6 +7,9 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "check:functions": "node --check functions/index.js",
+    "test": "firebase emulators:exec --only auth,firestore,functions --project demo-anvil-plainforge \"node --test tests/**/*.test.mjs\"",
+    "check": "npm run check:functions && npm run build && npm test",
     "deploy": "npm run build && firebase deploy"
   },
   "dependencies": {
@@ -26,6 +29,10 @@
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^6.3.1",
+    "firebase-tools": "^15.24.0",
     "vite": "^8.4.1"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

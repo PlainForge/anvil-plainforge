@@ -1,0 +1,238 @@
+// Security tests: Firestore rules and Cloud Functions, run against the local emulators.
+//   npm test   (starts the emulators, seeds them with scripts/seed-emulator.mjs, runs this file)
+import { after, before, describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { initializeApp, deleteApp } from 'firebase/app';
+import { connectAuthEmulator, getAuth, signInWithCustomToken } from 'firebase/auth';
+import {
+  addDoc,
+  collection,
+  connectFirestoreEmulator,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  getFirestore,
+  serverTimestamp,
+  setDoc,
+  terminate,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import { connectFunctionsEmulator, getFunctions, httpsCallable } from 'firebase/functions';
+
+const PROJECT = process.env.GCLOUD_PROJECT || 'demo-anvil-plainforge';
+const REGION = 'us-central1';
+process.env.FIREBASE_AUTH_EMULATOR_HOST ??= '127.0.0.1:9099';
+process.env.FIRESTORE_EMULATOR_HOST ??= '127.0.0.1:8080';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const functionsRequire = createRequire(new URL('../functions/package.json', import.meta.url));
+const admin = functionsRequire('firebase-admin/app');
+const { getAuth: getAdminAuth } = functionsRequire('firebase-admin/auth');
+const { getFirestore: getAdminDb } = functionsRequire('firebase-admin/firestore');
+const adminApp = admin.initializeApp({ projectId: PROJECT }, 'tests-admin');
+const adminAuth = getAdminAuth(adminApp);
+const adminDb = getAdminDb(adminApp);
+
+const apps = [];
+/** A signed-in client (or anonymous when uid is null) talking to the emulators. */
+async function as(uid) {
+  const app = initializeApp({ apiKey: 'demo-key', projectId: PROJECT }, `client-${uid || 'anon'}-${apps.length}`);
+  apps.push(app);
+  const auth = getAuth(app);
+  connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+  const db = getFirestore(app);
+  connectFirestoreEmulator(db, '127.0.0.1', 8080);
+  const fns = getFunctions(app, REGION);
+  connectFunctionsEmulator(fns, '127.0.0.1', 5001);
+  if (uid) await signInWithCustomToken(auth, await adminAuth.createCustomToken(uid));
+  return { db, call: (name, data) => httpsCallable(fns, name)(data) };
+}
+
+const allowed = (p) => assert.doesNotReject(p);
+const denied = (p) => assert.rejects(p);
+
+// Seeded users: u-owner (owner), u-co (co-owner), u-jo / u-mi / u-ty (contributors).
+// u-jo and u-mi are in p-shorts (content); u-jo and u-ty in p-obby; u-mi in p-site.
+let anon, jo, mi, ty, co, ow;
+
+before(async () => {
+  execFileSync(process.execPath, ['scripts/seed-emulator.mjs', PROJECT], { cwd: root, stdio: 'ignore' });
+  [anon, jo, mi, ty, co, ow] = await Promise.all([null, 'u-jo', 'u-mi', 'u-ty', 'u-co', 'u-owner'].map(as));
+});
+
+after(async () => {
+  await Promise.all(apps.map(async (app) => {
+    await terminate(getFirestore(app)).catch(() => {});
+    await deleteApp(app).catch(() => {});
+  }));
+  await admin.deleteApp(adminApp).catch(() => {});
+});
+
+describe('users', () => {
+  test('signed-out visitors cannot read anything', () => denied(getDocs(collection(anon.db, 'users'))));
+  test('members can read the member list', () => allowed(getDocs(collection(jo.db, 'users'))));
+  test('a contributor cannot make themselves owner', () => denied(updateDoc(doc(jo.db, 'users/u-jo'), { role: 'owner' })));
+  test('members can change their own display name', () => allowed(updateDoc(doc(jo.db, 'users/u-jo'), { displayName: 'Jordan B.' })));
+  test("members cannot rename someone else", () => denied(updateDoc(doc(jo.db, 'users/u-mi'), { displayName: 'x' })));
+  test('co-owners cannot change roles', () => denied(updateDoc(doc(co.db, 'users/u-jo'), { role: 'coowner' })));
+  test('owners can promote and demote', async () => {
+    await allowed(updateDoc(doc(ow.db, 'users/u-mi'), { role: 'coowner' }));
+    await allowed(updateDoc(doc(ow.db, 'users/u-mi'), { role: 'contributor' }));
+  });
+  test('nobody can grant the owner role from the app', () => denied(updateDoc(doc(ow.db, 'users/u-mi'), { role: 'owner' })));
+});
+
+describe('projects', () => {
+  test('contributors cannot create projects', () =>
+    denied(addDoc(collection(jo.db, 'projects'), { type: 'content', name: 'x', members: [], createdBy: 'u-jo' })));
+  test('contributors cannot add themselves to a project', () => denied(updateDoc(doc(jo.db, 'projects/p-site'), { members: ['u-mi', 'u-jo'] })));
+  test('co-owners can create projects', () =>
+    allowed(addDoc(collection(co.db, 'projects'), { type: 'webapp', name: 'Tmp', members: [], createdBy: 'u-co', createdAt: serverTimestamp() })));
+  test('contributors cannot read tasks or chat of projects they are not in', async () => {
+    await denied(getDocs(collection(jo.db, 'projects/p-site/tasks')));
+    await denied(getDocs(collection(jo.db, 'projects/p-site/messages')));
+  });
+});
+
+describe('content items and versions', () => {
+  const item = (id) => doc(jo.db, `projects/p-shorts/items/${id}`);
+  test('members can add items as themselves only', async () => {
+    await allowed(addDoc(collection(jo.db, 'projects/p-shorts/items'), { title: 'Mine', driveLink: 'https://drive.google.com/file/d/abcdefghijkl/view', createdBy: 'u-jo', createdAt: serverTimestamp() }));
+    await denied(addDoc(collection(jo.db, 'projects/p-shorts/items'), { title: 'x', driveLink: 'x', createdBy: 'u-mi' }));
+  });
+  test("contributors edit their own items, not other people's", async () => {
+    await allowed(updateDoc(item('i-0'), { title: 'Neon city v2' }));
+    await denied(updateDoc(item('i-1'), { title: 'x' }));
+    await denied(deleteDoc(item('i-1')));
+  });
+  test("any member can add a new version to someone else's item", async () => {
+    const before = (await getDoc(doc(mi.db, 'projects/p-shorts/items/i-0'))).data();
+    const batch = writeBatch(mi.db);
+    batch.set(doc(collection(mi.db, 'projects/p-shorts/items/i-0/versions')), {
+      number: before.version || 1, driveLink: before.driveLink, prompt: before.prompt || '', createdBy: before.createdBy, archivedBy: 'u-mi', archivedAt: serverTimestamp(),
+    });
+    batch.update(doc(mi.db, 'projects/p-shorts/items/i-0'), {
+      driveLink: 'https://drive.google.com/file/d/newVersionFileId/view', prompt: 'v2', version: (before.version || 1) + 1, versionBy: 'u-mi', versionAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    });
+    await allowed(batch.commit());
+  });
+  test('a version must increase by exactly one and be credited to the writer', async () => {
+    await denied(updateDoc(doc(mi.db, 'projects/p-shorts/items/i-0'), { driveLink: 'https://x', version: 9, versionBy: 'u-mi', updatedAt: serverTimestamp() }));
+    await denied(updateDoc(doc(mi.db, 'projects/p-shorts/items/i-0'), { driveLink: 'https://x', version: 3, versionBy: 'u-jo', updatedAt: serverTimestamp() }));
+  });
+  test('adding a version cannot change the title or platform', () =>
+    denied(updateDoc(doc(mi.db, 'projects/p-shorts/items/i-0'), { title: 'renamed', driveLink: 'https://x', version: 3, versionBy: 'u-mi', updatedAt: serverTimestamp() })));
+  test('archived versions cannot be edited', () => denied(updateDoc(doc(jo.db, 'projects/p-shorts/items/i-1/versions/v-1'), { prompt: 'x' })));
+  test("only the item's creator or a manager deletes a version", async () => {
+    await denied(deleteDoc(doc(jo.db, 'projects/p-shorts/items/i-1/versions/v-1'))); // i-1 belongs to u-mi
+    await allowed(deleteDoc(doc(mi.db, 'projects/p-shorts/items/i-1/versions/v-1')));
+  });
+  test('people outside the project cannot read its library', () => denied(getDocs(collection(ty.db, 'projects/p-shorts/items'))));
+});
+
+describe('tasks', () => {
+  const task = (db, id) => doc(db, `projects/p-obby/tasks/${id}`);
+  test('contributors cannot create tasks', () =>
+    denied(addDoc(collection(jo.db, 'projects/p-obby/tasks'), { title: 'x', status: 'todo', assignees: [], createdBy: 'u-jo' })));
+  test('assignees can move their task but not edit it', async () => {
+    await allowed(updateDoc(task(jo.db, 't-0'), { status: 'done', updatedAt: serverTimestamp(), completedAt: serverTimestamp() }));
+    await denied(updateDoc(task(jo.db, 't-0'), { title: 'hacked' }));
+  });
+  test('non-assignees cannot move a task', () => denied(updateDoc(task(jo.db, 't-1'), { status: 'done', updatedAt: serverTimestamp() })));
+  test('only managers delete tasks', async () => {
+    await denied(deleteDoc(task(jo.db, 't-1')));
+    await allowed(deleteDoc(task(co.db, 't-1')));
+  });
+});
+
+describe('chat and discussions', () => {
+  test('members post as themselves only', async () => {
+    await allowed(addDoc(collection(jo.db, 'projects/p-obby/messages'), { text: 'hi', authorId: 'u-jo', createdAt: serverTimestamp() }));
+    await denied(addDoc(collection(jo.db, 'projects/p-obby/messages'), { text: 'hi', authorId: 'u-co', createdAt: serverTimestamp() }));
+  });
+  test("non-members cannot post in another project's chat", () =>
+    denied(addDoc(collection(jo.db, 'projects/p-site/messages'), { text: 'hi', authorId: 'u-jo', createdAt: serverTimestamp() })));
+  test("contributors cannot delete other people's messages; managers can", async () => {
+    await denied(deleteDoc(doc(jo.db, 'projects/p-obby/messages/m-0')));
+    await allowed(deleteDoc(doc(co.db, 'projects/p-obby/messages/m-0')));
+  });
+});
+
+describe('notes', () => {
+  let noteId;
+  const newNote = (uid, extra = {}) => ({ title: 'Idea', content: '<p>Hi</p>', text: 'Hi', createdBy: uid, createdAt: serverTimestamp(), updatedAt: serverTimestamp(), ...extra });
+  test('anyone can create a note as themselves', async () => {
+    const ref = doc(collection(jo.db, 'notes'));
+    await allowed(setDoc(ref, newNote('u-jo')));
+    noteId = ref.id;
+    await denied(setDoc(doc(collection(jo.db, 'notes')), newNote('u-mi')));
+  });
+  test('every member can read every note', () => allowed(getDoc(doc(ty.db, `notes/${noteId}`))));
+  test('signed-out visitors cannot read notes', () => denied(getDoc(doc(anon.db, `notes/${noteId}`))));
+  test('only the author edits a note', async () => {
+    await allowed(updateDoc(doc(jo.db, `notes/${noteId}`), { title: 'Better idea', updatedAt: serverTimestamp() }));
+    await denied(updateDoc(doc(mi.db, `notes/${noteId}`), { title: 'hacked', updatedAt: serverTimestamp() }));
+    await denied(updateDoc(doc(co.db, `notes/${noteId}`), { title: 'hacked', updatedAt: serverTimestamp() }));
+  });
+  test('notes cannot be locked or given extra fields', async () => {
+    await denied(updateDoc(doc(jo.db, `notes/${noteId}`), { locked: true, updatedAt: serverTimestamp() }));
+    await denied(setDoc(doc(collection(jo.db, 'notes')), newNote('u-jo', { private: true })));
+  });
+  test('the author cannot be changed', () => denied(updateDoc(doc(jo.db, `notes/${noteId}`), { createdBy: 'u-mi', updatedAt: serverTimestamp() })));
+  test('other contributors cannot delete a note; managers can', async () => {
+    await denied(deleteDoc(doc(mi.db, `notes/${noteId}`)));
+    await allowed(deleteDoc(doc(co.db, `notes/${noteId}`)));
+  });
+});
+
+describe('leave requests', () => {
+  test('contributors cannot list leave requests', () => denied(getDocs(collection(jo.db, 'leaveRequests'))));
+  test('a contributor can request to leave, but not approve it', async () => {
+    await allowed(setDoc(doc(jo.db, 'leaveRequests/u-jo'), { uid: 'u-jo', status: 'pending', reason: '', createdAt: serverTimestamp() }));
+    await denied(updateDoc(doc(jo.db, 'leaveRequests/u-jo'), { status: 'approved' }));
+    await allowed(deleteDoc(doc(jo.db, 'leaveRequests/u-jo')));
+  });
+  test('owners can read leave requests', () => allowed(getDocs(collection(ow.db, 'leaveRequests'))));
+});
+
+describe('cloud functions', () => {
+  test('contributors cannot remove users or delete projects', async () => {
+    await denied(jo.call('removeUser', { uid: 'u-mi' }));
+    await denied(jo.call('deleteProject', { projectId: 'p-site' }));
+  });
+  test('co-owners cannot remove owners or resolve leave requests', async () => {
+    await denied(co.call('removeUser', { uid: 'u-owner' }));
+    await denied(co.call('resolveLeaveRequest', { uid: 'u-ty', approve: true }));
+  });
+  test('membership cannot be verified with a fake GitHub token', () => denied(jo.call('verifyMembership', { accessToken: 'gho_not_a_real_token_value' })));
+  test('media tokens are only issued to people in the project', async () => {
+    await denied(ty.call('mediaTokens', { projectId: 'p-shorts', itemIds: ['i-1'] }));
+    const { data } = await jo.call('mediaTokens', { projectId: 'p-shorts', itemIds: ['i-1', 'i-1/v-2'] });
+    assert.ok(data.tokens['i-1']?.token, 'token for the latest version');
+    assert.ok(data.tokens['i-1/v-2']?.token, 'token for an earlier version');
+  });
+  test('the media endpoint rejects missing and forged tokens', async () => {
+    const url = `http://127.0.0.1:5001/${PROJECT}/${REGION}/media`;
+    assert.equal((await fetch(url)).status, 403);
+    const forged = Buffer.from(JSON.stringify({ f: 'anyFileId123', exp: 9999999999 })).toString('base64url');
+    assert.equal((await fetch(`${url}?t=${forged}.c2lnbmF0dXJl`)).status, 403);
+  });
+  test('owners can approve a leave request, which removes access', async () => {
+    await allowed(ow.call('resolveLeaveRequest', { uid: 'u-ty', approve: true }));
+    const profile = (await adminDb.doc('users/u-ty').get()).data();
+    assert.equal(profile.removed, true);
+    const obby = (await adminDb.doc('projects/p-obby').get()).data();
+    assert.ok(!obby.members.includes('u-ty'), 'removed from project members');
+    const fresh = await as('u-ty'); // new sign-in: the member claim is gone
+    await denied(getDocs(collection(fresh.db, 'users')));
+  });
+  test('owners can delete a project with everything in it', async () => {
+    await allowed(ow.call('deleteProject', { projectId: 'p-obby' }));
+    assert.equal((await adminDb.collection('projects/p-obby/tasks').get()).size, 0);
+  });
+});
