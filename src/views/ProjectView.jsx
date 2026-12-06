@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { useParams } from 'react-router';
-import { ExternalLink, FolderX, Lock, MessagesSquare, Settings, Users } from 'lucide-react';
+import { useParams, useSearchParams } from 'react-router';
+import { ExternalLink, FolderX, LayoutGrid, ListTodo, Lock, MessagesSquare, Settings, Users } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { PROJECT_TYPES } from '../lib/constants';
 import ViewHeader from '../components/ViewHeader';
@@ -13,8 +13,29 @@ import ProjectSettingsModal from '../components/ProjectSettingsModal';
 import ContentLibrary from './ContentLibrary';
 import TaskBoard from './TaskBoard';
 
+// Content projects have two sections; Tasks comes first and is the default.
+const CONTENT_TABS = [
+  { value: 'tasks', label: 'Tasks', icon: ListTodo },
+  { value: 'library', label: 'Library', icon: LayoutGrid },
+];
+
+function ProjectTabs({ value, onChange }) {
+  return (
+    <nav className="project-tabs" role="tablist" aria-label="Project sections">
+      {CONTENT_TABS.map(({ value: v, label, icon: Icon }) => (
+        <button key={v} type="button" role="tab" aria-selected={value === v} className={`project-tab ${value === v ? 'active' : ''}`} onClick={() => onChange(v)}>
+          <Icon size={15} />
+          {label}
+        </button>
+      ))}
+    </nav>
+  );
+}
+
 export default function ProjectView({ tab = 'main' }) {
   const { projectId } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const section = searchParams.get('tab') === 'library' ? 'library' : 'tasks';
   const { projectById, projectsLoading, canAccessProject, isManager, usersById } = useData();
   const [settings, setSettings] = useState(null);
   const project = projectById[projectId];
@@ -83,7 +104,16 @@ export default function ProjectView({ tab = 'main' }) {
       </ViewHeader>
 
       <div className="split">
-        <div className="view-body">{project.type === 'content' ? <ContentLibrary project={project} /> : <TaskBoard project={project} />}</div>
+        <div className="view-body">
+          {project.type === 'content' ? (
+            <>
+              <ProjectTabs value={section} onChange={(v) => setSearchParams(v === 'tasks' ? {} : { tab: v }, { replace: true })} />
+              {section === 'library' ? <ContentLibrary key="library" project={project} /> : <TaskBoard key="tasks" project={project} />}
+            </>
+          ) : (
+            <TaskBoard project={project} />
+          )}
+        </div>
         <SidePanel title="Group chat" icon={MessagesSquare} storageKey="group-chat" openInitially={tab === 'chat'}>
           <Chat path={['projects', project.id, 'messages']} placeholder={`Message ${project.name}`} emptyTitle="Group chat" emptyText="Messages here are visible to everyone in this project." />
         </SidePanel>

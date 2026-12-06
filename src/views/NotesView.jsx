@@ -21,6 +21,9 @@ import Segmented from '../components/Segmented';
 import Avatar from '../components/Avatar';
 import { ConfirmModal } from '../components/Modal';
 import NoteToolbar from '../components/NoteToolbar';
+import NoteProjects, { NoteProjectTags } from '../components/NoteProjects';
+import Select from '../components/Select';
+import { PROJECT_TYPES } from '../lib/constants';
 
 const MAX_HTML = 290000;
 const SAVE_DELAY = 700;
@@ -33,18 +36,27 @@ export default function NotesView() {
   const { user } = useAuth();
   const lookup = useUserLookup();
   const toast = useToast();
+  const { projects, projectById } = useData();
   const { data: notes, loading } = useQuerySnapshot(() => query(collection(db, 'notes'), orderBy('updatedAt', 'desc')), []);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
+  const [projectFilter, setProjectFilter] = useState('all');
+
+  // Only offer projects that some note links to.
+  const linkedProjects = useMemo(() => {
+    const ids = new Set(notes.flatMap((n) => n.projects || []));
+    return projects.filter((p) => ids.has(p.id));
+  }, [notes, projects]);
 
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase();
     return notes.filter((n) => {
       if (filter === 'mine' && n.createdBy !== user.uid) return false;
+      if (projectFilter !== 'all' && !n.projects?.includes(projectFilter)) return false;
       if (!q) return true;
-      return [n.title, n.text, lookup(n.createdBy).displayName].some((s) => s?.toLowerCase().includes(q));
+      return [n.title, n.text, lookup(n.createdBy).displayName, ...(n.projects || []).map((id) => projectById[id]?.name)].some((s) => s?.toLowerCase().includes(q));
     });
-  }, [notes, search, filter, user.uid, lookup]);
+  }, [notes, search, filter, projectFilter, user.uid, lookup, projectById]);
 
   const create = () => {
     const ref = doc(collection(db, 'notes'));
@@ -74,13 +86,30 @@ export default function NotesView() {
                 { value: 'mine', label: 'Mine' },
               ]}
             />
+            {(linkedProjects.length > 0 || projectFilter !== 'all') && (
+              <Select
+                variant="chip"
+                label="Project"
+                defaultValue="all"
+                value={projectFilter}
+                onChange={setProjectFilter}
+                options={[
+                  { value: 'all', label: 'Any project' },
+                  { divider: true },
+                  ...linkedProjects.map((p) => {
+                    const Icon = PROJECT_TYPES[p.type]?.icon;
+                    return { value: p.id, label: p.name, icon: Icon && <Icon size={15} /> };
+                  }),
+                ]}
+              />
+            )}
           </div>
           <div className="scroll-area notes-items">
             {loading ? (
               <CenterSpinner />
             ) : visible.length === 0 ? (
               <EmptyState icon={<NotebookPen size={28} />} title={notes.length ? 'No matches' : 'No notes yet'} action={!notes.length && newButton}>
-                {notes.length ? 'Try a different search.' : 'Write down an idea. Everyone in the organization can read it.'}
+                {notes.length ? 'Try a different search or filter.' : 'Write down an idea. Everyone in the organization can read it.'}
               </EmptyState>
             ) : (
               visible.map((n) => {
@@ -89,6 +118,7 @@ export default function NotesView() {
                   <NavLink key={n.id} to={`/notes/${n.id}`} className="note-item">
                     <span className={`note-item-title ${n.title ? '' : 'untitled'}`}>{n.title || 'Untitled note'}</span>
                     <span className="note-item-excerpt">{n.text?.trim().slice(0, 160) || 'Empty note'}</span>
+                    <NoteProjectTags ids={n.projects} />
                     <span className="note-item-meta">
                       <Avatar user={by} size={18} />
                       <span className="note-item-author">{n.createdBy === user.uid ? 'You' : by.displayName}</span>
@@ -259,6 +289,14 @@ function NoteEditor({ note }) {
     return () => vv.removeEventListener('resize', onResize);
   }, [editor, isOwner]);
 
+  const setProjects = async (projects) => {
+    try {
+      await updateDoc(doc(db, 'notes', note.id), { projects, updatedAt: serverTimestamp() });
+    } catch (err) {
+      toast.error(err);
+    }
+  };
+
   const remove = async () => {
     setDeleting(true);
     try {
@@ -329,6 +367,7 @@ function NoteEditor({ note }) {
           ) : (
             <h1 className={`note-title ${note.title ? '' : 'untitled'}`}>{note.title || 'Untitled note'}</h1>
           )}
+          <NoteProjects ids={note.projects} editable={isOwner} onChange={setProjects} />
           <EditorContent editor={editor} />
         </article>
       </div>

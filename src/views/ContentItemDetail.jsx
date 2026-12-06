@@ -19,6 +19,7 @@ import { ConfirmModal } from '../components/Modal';
 import { PlatformBadge, Thumbnail } from './ContentLibrary';
 import ItemFormModal from './ItemFormModal';
 import AddVersionModal from './AddVersionModal';
+import { ItemTasks } from './TaskVideos';
 
 export default function ContentItemDetail() {
   const { projectId, itemId } = useParams();
@@ -39,7 +40,7 @@ export default function ContentItemDetail() {
   const [addingVersion, setAddingVersion] = useState(false);
   const [removingVersion, setRemovingVersion] = useState(null);
   const [busy, setBusy] = useState(false);
-  const back = `/projects/${projectId}`;
+  const back = `/projects/${projectId}?tab=library`;
 
   // Every version in one list, newest first. The item document itself is the latest version.
   const versions = useMemo(() => {
@@ -214,6 +215,8 @@ export default function ContentItemDetail() {
               {selected.prompt ? <p className="notes-text">{selected.prompt}</p> : <p className="notes-empty">No notes for this version.</p>}
             </div>
           </section>
+
+          <ItemTasks projectId={projectId} itemId={itemId} />
 
           <section className="detail-card versions-card">
             <div className="card-head">

@@ -83,17 +83,20 @@ service cloud.firestore {
         return isStr(request.resource.data.title, 0, 200)
           && isStr(request.resource.data.content, 0, 300000)
           && isStr(request.resource.data.text, 0, 20000)
+          // Optional list of linked project ids.
+          && (!('projects' in request.resource.data)
+            || (request.resource.data.projects is list && request.resource.data.projects.size() <= 30))
           && request.resource.data.updatedAt == request.time;
       }
       allow read: if active();
       allow create: if active()
-        && request.resource.data.keys().hasOnly(['title', 'content', 'text', 'createdBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['title', 'content', 'text', 'projects', 'createdBy', 'createdAt', 'updatedAt'])
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdAt == request.time
         && validNote();
       allow update: if active()
         && resource.data.createdBy == request.auth.uid
-        && changed().hasOnly(['title', 'content', 'text', 'updatedAt'])
+        && changed().hasOnly(['title', 'content', 'text', 'projects', 'updatedAt'])
         && validNote();
       allow delete: if active() && (resource.data.createdBy == request.auth.uid || isManager());
     }
@@ -155,8 +158,12 @@ service cloud.firestore {
         }
       }
 
-      // Task board (Roblox game / Web application projects)
+      // Task board (every project type)
       match /tasks/{tid} {
+        function validTaskItems() {
+          return !('items' in request.resource.data)
+            || (request.resource.data.items is list && request.resource.data.items.size() <= 50);
+        }
         allow read: if inProject(pid);
         allow create: if isManager()
           && isStr(request.resource.data.title, 1, 200)
@@ -166,11 +173,16 @@ service cloud.firestore {
         allow update: if (isManager()
             && isStr(request.resource.data.title, 1, 200)
             && request.resource.data.status in ['todo', 'inprogress', 'done']
-            && request.resource.data.assignees is list)
+            && request.resource.data.assignees is list
+            && validTaskItems())
           || (inProject(pid)
             && request.auth.uid in resource.data.assignees
             && changed().hasOnly(['status', 'updatedAt', 'completedAt'])
-            && request.resource.data.status in ['todo', 'inprogress', 'done']);
+            && request.resource.data.status in ['todo', 'inprogress', 'done'])
+          // Anyone in the project can link or unlink library items (videos) on a task.
+          || (inProject(pid)
+            && changed().hasOnly(['items', 'updatedAt'])
+            && validTaskItems());
         allow delete: if isManager();
 
         match /comments/{cid} {

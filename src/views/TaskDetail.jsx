@@ -16,6 +16,7 @@ import Segmented from '../components/Segmented';
 import Chat from '../components/Chat';
 import SidePanel from '../components/SidePanel';
 import TaskFormModal from './TaskFormModal';
+import TaskVideos from './TaskVideos';
 import { DueChip, statusUpdate } from './TaskBoard';
 
 export default function TaskDetail() {
@@ -130,6 +131,7 @@ export default function TaskDetail() {
               {task.description ? <p className="prewrap">{task.description}</p> : <p className="muted">No description.</p>}
             </div>
           </div>
+          {project.type === 'content' && <TaskVideos projectId={projectId} task={task} />}
         </div>
         <SidePanel title="Discussion" icon={MessageSquareText} storageKey="discussion">
           <Chat path={['projects', projectId, 'tasks', taskId, 'comments']} placeholder="Add to the discussion…" emptyTitle="No comments yet" emptyText="Discuss this task with the team." />

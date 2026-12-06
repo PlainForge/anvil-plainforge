@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
 import { AnimatePresence, motion } from 'motion/react';
 import { collection, doc, orderBy, query, serverTimestamp, updateDoc } from 'firebase/firestore';
-import { CalendarDays, ChevronRight, ListTodo, Plus, Rows3, SquareKanban, UserX, X } from 'lucide-react';
+import { CalendarDays, ChevronRight, Film, ListTodo, Plus, Rows3, SquareKanban, UserX, X } from 'lucide-react';
 import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { useData, useUserLookup } from '../context/DataContext';
@@ -80,6 +80,11 @@ function TaskCardBody({ task, lookup }) {
       <div className="task-foot">
         <PriorityChip priority={task.priority} />
         <DueChip due={task.dueDate} done={task.status === 'done'} />
+        {task.items?.length > 0 && (
+          <span className="due" title={`${task.items.length} linked ${task.items.length === 1 ? 'video' : 'videos'}`}>
+            <Film size={12} /> {task.items.length}
+          </span>
+        )}
         <span className="grow" />
         {task.assignees?.length > 0 && <AvatarStack users={task.assignees.map(lookup)} max={3} size={22} />}
       </div>

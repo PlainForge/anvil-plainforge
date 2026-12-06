@@ -3,6 +3,7 @@ import { addDoc, collection, deleteDoc, doc, limitToLast, orderBy, query, server
 import { AnimatePresence, motion } from 'motion/react';
 import { ArrowUp, MessagesSquare, Trash2 } from 'lucide-react';
 import { db } from '../firebase';
+import Linkify from './Linkify';
 import { useAuth } from '../context/AuthContext';
 import { useData, useUserLookup } from '../context/DataContext';
 import { useToast } from '../context/ToastContext';
@@ -134,7 +135,9 @@ export default function Chat({ path, placeholder = 'Write a message…', emptyTi
                           <span className="msg-time">{formatTime(m.at)}</span>
                         </div>
                       )}
-                      <div className="msg-text">{m.text}</div>
+                      <div className="msg-text">
+                        <Linkify text={m.text} />
+                      </div>
                     </div>
                     {(mine || isManager) && (
                       <button className="btn-icon sm msg-action" onClick={(e) => {
