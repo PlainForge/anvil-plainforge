@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { collection, doc, serverTimestamp, writeBatch } from 'firebase/firestore';
-import { Film, Image as ImageIcon } from 'lucide-react';
+import { Film, FolderOpen, Image as ImageIcon } from 'lucide-react';
 import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { driveFileId } from '../lib/drive';
+import { driveFileId, driveFolderId } from '../lib/drive';
+import DriveFolderPicker from '../components/DriveFolderPicker';
 import Modal from '../components/Modal';
 import { PlatformBadge, Thumbnail } from './ContentLibrary';
 
@@ -17,6 +18,8 @@ export default function AddVersionModal({ open, onClose, project, item, onAdded 
   const toast = useToast();
   const [form, setForm] = useState({ driveLink: '', prompt: '' });
   const [saving, setSaving] = useState(false);
+  const [browsing, setBrowsing] = useState(false);
+  const hasFolder = !!driveFolderId(project.driveFolder);
 
   useEffect(() => {
     if (open) setForm({ driveLink: '', prompt: '' });
@@ -101,9 +104,17 @@ export default function AddVersionModal({ open, onClose, project, item, onAdded 
             </div>
             <p className="muted small">Title, type and platform stay the same. Earlier versions stay available on the item's page.</p>
           </div>
-          <label className="field">
-            <span className="label">Google Drive link</span>
+          <div className="field">
+            <span className="label label-row">
+              Google Drive link
+              {hasFolder && (
+                <button type="button" className="btn btn-soft sm" onClick={() => setBrowsing(true)}>
+                  <FolderOpen size={14} /> Choose from folder
+                </button>
+              )}
+            </span>
             <input
+              aria-label="Google Drive link"
               className={`input ${linkInvalid || sameLink ? 'invalid' : ''}`}
               type="url"
               value={form.driveLink}
@@ -114,7 +125,7 @@ export default function AddVersionModal({ open, onClose, project, item, onAdded 
             />
             {linkInvalid && <span className="field-error">That doesn't look like a Google Drive file link.</span>}
             {sameLink && <span className="field-error">This is the same file as the current version.</span>}
-          </label>
+          </div>
           <label className="field">
             <span className="label">
               Notes / Prompt <span className="optional">optional</span>
@@ -129,6 +140,17 @@ export default function AddVersionModal({ open, onClose, project, item, onAdded 
           </label>
         </div>
       </form>
+      {hasFolder && (
+        <DriveFolderPicker
+          open={browsing}
+          onClose={() => setBrowsing(false)}
+          projectId={project.id}
+          onPick={({ link }) => {
+            setForm((f) => ({ ...f, driveLink: link }));
+            setBrowsing(false);
+          }}
+        />
+      )}
     </Modal>
   );
 }

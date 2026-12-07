@@ -113,16 +113,16 @@ export default function NoteProjects({ ids, editable, onChange }) {
         return (
           <span key={id} className="note-project-chip">
             {canAccessProject(p) ? (
-              <Link to={`/projects/${id}`} className="note-project-link" title={`Open ${p.name}`}>
+              <Link to={`/projects/${id}`} className="note-project-link" data-tip={`Open ${p.name}`}>
                 {body}
               </Link>
             ) : (
-              <span className="note-project-link" title="You are not in this project">
+              <span className="note-project-link" data-tip="You are not in this project">
                 {body}
               </span>
             )}
             {editable && (
-              <button type="button" className="note-project-remove" onClick={() => toggle(id)} aria-label={`Unlink ${p.name}`} title="Unlink">
+              <button type="button" className="note-project-remove" onClick={() => toggle(id)} aria-label={`Unlink ${p.name}`} data-tip="Unlink">
                 <X size={13} />
               </button>
             )}

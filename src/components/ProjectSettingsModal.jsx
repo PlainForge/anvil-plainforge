@@ -1,15 +1,15 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
-import { Trash2 } from 'lucide-react';
+import { RefreshCw, Trash2 } from 'lucide-react';
 import { callables, db } from '../firebase';
 import { useData } from '../context/DataContext';
 import { useToast } from '../context/ToastContext';
-import { PROJECT_TYPES } from '../lib/constants';
 import Modal, { ConfirmModal } from './Modal';
 import Segmented from './Segmented';
 import UserPicker from './UserPicker';
-import RepoSelect from './RepoSelect';
+import ProjectExtraFields, { extraDataFrom, extraFormFrom, extraFormInvalid } from './ProjectExtraFields';
+import { GitHubIcon } from './Icons';
 
 export default function ProjectSettingsModal({ open, onClose, project, initialTab = 'details' }) {
   const { users } = useData();
@@ -20,6 +20,7 @@ export default function ProjectSettingsModal({ open, onClose, project, initialTa
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [syncing, setSyncing] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -27,22 +28,21 @@ export default function ProjectSettingsModal({ open, onClose, project, initialTa
       setForm({
         name: project.name || '',
         description: project.description || '',
-        link: project.link || '',
-        repo: project.repo ? { url: project.repo, fullName: project.repoFullName || '' } : null,
         members: project.members || [],
+        ...extraFormFrom(project),
       });
     }
     // Reset only when the modal opens so live updates don't clobber edits in progress.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialTab]);
 
-  const meta = PROJECT_TYPES[project.type] || {};
+  const linkedRepo = project.repoFullName || project.repo;
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const contributors = users.filter((u) => u.role === 'contributor');
 
   const save = async (e) => {
     e?.preventDefault();
-    if (!form.name?.trim()) return;
+    if (!form.name?.trim() || extraFormInvalid(project.type, form)) return;
     setSaving(true);
     try {
       const data = {
@@ -50,12 +50,8 @@ export default function ProjectSettingsModal({ open, onClose, project, initialTa
         description: form.description.trim().slice(0, 1000),
         members: form.members,
         updatedAt: serverTimestamp(),
+        ...extraDataFrom(project.type, form),
       };
-      if (project.type !== 'content') data.link = form.link.trim();
-      if (project.type !== 'content') {
-        data.repo = form.repo?.url?.trim() || '';
-        data.repoFullName = form.repo?.url ? form.repo.fullName || '' : '';
-      }
       await updateDoc(doc(db, 'projects', project.id), data);
       toast.success('Project updated');
       onClose();
@@ -63,6 +59,18 @@ export default function ProjectSettingsModal({ open, onClose, project, initialTa
       toast.error(err);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const syncIssues = async () => {
+    setSyncing(true);
+    try {
+      const { data } = await callables.syncRepoIssues({ projectId: project.id });
+      toast.success(data.created ? `Imported ${data.created} open ${data.created === 1 ? 'issue' : 'issues'}` : 'Every open issue already has a task');
+    } catch (err) {
+      toast.error(err);
+    } finally {
+      setSyncing(false);
     }
   };
 
@@ -92,7 +100,7 @@ export default function ProjectSettingsModal({ open, onClose, project, initialTa
             <button className="btn btn-ghost" onClick={onClose}>
               Cancel
             </button>
-            <button className="btn btn-primary" onClick={save} disabled={saving || !form.name?.trim()}>
+            <button className="btn btn-primary" onClick={save} disabled={saving || !form.name?.trim() || (form.features && extraFormInvalid(project.type, form))}>
               {saving ? 'Saving…' : 'Save changes'}
             </button>
           </>
@@ -120,18 +128,18 @@ export default function ProjectSettingsModal({ open, onClose, project, initialTa
                 <span className="label">Short description</span>
                 <textarea className="input" rows={3} value={form.description || ''} onChange={set('description')} maxLength={1000} />
               </label>
-              {meta.linkLabel && (
-                <label className="field">
-                  <span className="label">{meta.linkLabel}</span>
-                  <input className="input" type="url" value={form.link || ''} onChange={set('link')} placeholder={meta.linkPlaceholder} />
-                </label>
-              )}
-              {project.type !== 'content' && (
-                <div className="field">
-                  <span className="label">
-                    Repository <span className="optional">optional · from the organization</span>
-                  </span>
-                  <RepoSelect value={form.repo} onChange={(repo) => setForm((f) => ({ ...f, repo }))} />
+              {form.features && <ProjectExtraFields type={project.type} form={form} setForm={setForm} />}
+              {linkedRepo && (
+                <div className="manage-row sync-row">
+                  <div>
+                    <strong>
+                      <GitHubIcon size={14} /> GitHub issues
+                    </strong>
+                    <p className="muted small">New issues become tasks automatically. Import the open issues that don't have a task yet.</p>
+                  </div>
+                  <button type="button" className="btn btn-soft sm" onClick={syncIssues} disabled={syncing}>
+                    <RefreshCw size={14} className={syncing ? 'spin' : ''} /> {syncing ? 'Importing…' : 'Import open issues'}
+                  </button>
                 </div>
               )}
               <div className="danger-zone">

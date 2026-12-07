@@ -1,15 +1,15 @@
 import { useEffect, useState } from 'react';
-import { PanelRightClose, X } from 'lucide-react';
+import { PanelLeftClose, PanelRightClose, X } from 'lucide-react';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useStoredToggle } from '../hooks/useStoredToggle';
 
 /**
- * Right-hand panel (group chat, discussions).
+ * Side panel (group chat, discussions, direct messages). `side` is 'right' (default) or 'left'.
  * Wide screens: docked next to the content; collapses to a slim rail (state remembered per `storageKey`).
  * Narrow screens: a drawer that slides in over the content, opened with a floating button.
  * Children stay mounted while hidden so live listeners and drafts are kept.
  */
-export default function SidePanel({ title, icon: Icon, storageKey, openInitially = false, children }) {
+export default function SidePanel({ title, icon: Icon, storageKey, openInitially = false, side = 'right', children }) {
   const docked = useMediaQuery('(min-width: 901px)');
   const [collapsed, setCollapsed] = useStoredToggle(`apf-panel-${storageKey}`, false);
   const [drawerOpen, setDrawerOpen] = useState(openInitially);
@@ -35,15 +35,15 @@ export default function SidePanel({ title, icon: Icon, storageKey, openInitially
     <>
       {!docked && (
         <>
-          <button className={`panel-fab ${drawerOpen ? 'hidden' : ''}`} onClick={() => setDrawerOpen(true)} aria-label={`Open ${title}`} title={title}>
+          <button className={`panel-fab ${drawerOpen ? 'hidden' : ''}`} onClick={() => setDrawerOpen(true)} aria-label={`Open ${title}`} data-tip={title}>
             <Icon size={22} />
           </button>
           <div className={`panel-backdrop ${drawerOpen ? 'show' : ''}`} onClick={() => setDrawerOpen(false)} />
         </>
       )}
-      <aside className={`side-panel ${docked ? 'docked' : 'drawer'} ${open ? 'open' : 'closed'}`} aria-label={title} aria-hidden={!open && !docked ? true : undefined}>
+      <aside className={`side-panel side-${side} ${docked ? 'docked' : 'drawer'} ${open ? 'open' : 'closed'}`} aria-label={title} aria-hidden={!open && !docked ? true : undefined}>
         {docked && (
-          <button className="panel-rail" onClick={() => setCollapsed(false)} aria-label={`Show ${title}`} title={`Show ${title}`} tabIndex={open ? -1 : 0}>
+          <button className="panel-rail" onClick={() => setCollapsed(false)} aria-label={`Show ${title}`} data-tip={`Show ${title}`} tabIndex={open ? -1 : 0}>
             <Icon size={18} />
             <span className="panel-rail-label">{title}</span>
           </button>
@@ -52,8 +52,8 @@ export default function SidePanel({ title, icon: Icon, storageKey, openInitially
           <div className="panel-head">
             <Icon size={16} className="panel-head-icon" />
             <span className="panel-title">{title}</span>
-            <button className="btn-icon sm" onClick={close} aria-label={`Hide ${title}`} title={`Hide ${title}`}>
-              {docked ? <PanelRightClose size={17} /> : <X size={18} />}
+            <button className="btn-icon sm" onClick={close} aria-label={`Hide ${title}`} data-tip={`Hide ${title}`}>
+              {!docked ? <X size={18} /> : side === 'left' ? <PanelLeftClose size={17} /> : <PanelRightClose size={17} />}
             </button>
           </div>
           {children}

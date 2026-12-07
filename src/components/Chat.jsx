@@ -1,7 +1,7 @@
-import { Fragment, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { addDoc, collection, deleteDoc, doc, limitToLast, orderBy, query, serverTimestamp } from 'firebase/firestore';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowUp, MessagesSquare, Trash2 } from 'lucide-react';
+import { ArrowUp, AtSign, MessagesSquare, Trash2 } from 'lucide-react';
 import { db } from '../firebase';
 import Linkify from './Linkify';
 import { useAuth } from '../context/AuthContext';
@@ -10,19 +10,61 @@ import { useToast } from '../context/ToastContext';
 import { useQuerySnapshot } from '../hooks/useFirestore';
 import { formatDayLabel, formatTime, toDate } from '../lib/time';
 import Avatar from './Avatar';
+import { isManagerRole } from '../lib/roles';
 import EmptyState, { Spinner } from './EmptyState';
 
 const GROUP_GAP_MS = 5 * 60 * 1000;
 const isTouch = () => window.matchMedia('(pointer: coarse)').matches;
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// The "@query" being typed right before the caret.
+const MENTION_QUERY = /(?:^|\s)@([^\s@]{0,30})$/;
+
+/** Users whose "@Display Name" appears in the text (longest names first, so "@Sam Chen" beats "@Sam"). */
+function findMentions(text, users) {
+  const found = [];
+  let rest = text;
+  for (const u of [...users].sort((a, b) => b.displayName.length - a.displayName.length)) {
+    const re = new RegExp(`(^|[^\\w@])@${escapeRe(u.displayName)}(?![\\w])`, 'i');
+    if (re.test(rest)) {
+      found.push(u.id);
+      rest = rest.replace(re, '$1');
+    }
+  }
+  return found;
+}
+
+/** Message text with links, and @mentions of the tagged people highlighted. */
+function MessageText({ text, mentions, lookup, meId }) {
+  const people = (mentions || []).map(lookup).filter((u) => u.displayName && !u.removed);
+  if (!people.length) return <Linkify text={text} />;
+  const byName = Object.fromEntries(people.map((u) => [u.displayName.toLowerCase(), u]));
+  const names = people.map((u) => escapeRe(u.displayName)).sort((a, b) => b.length - a.length);
+  const re = new RegExp(`@(${names.join('|')})(?![\\w])`, 'gi');
+  const parts = [];
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    if (m.index > last) parts.push(<Linkify key={`t${last}`} text={text.slice(last, m.index)} />);
+    const u = byName[m[1].toLowerCase()];
+    parts.push(
+      <span key={`m${m.index}`} className={`mention ${u?.id === meId ? 'me' : ''}`}>
+        @{u?.displayName || m[1]}
+      </span>,
+    );
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) parts.push(<Linkify key={`t${last}`} text={text.slice(last)} />);
+  return <>{parts}</>;
+}
 
 /**
  * Realtime message thread. `path` is the Firestore collection path segments,
  * e.g. ['projects', id, 'messages'] for group chat or [..., 'comments'] for discussions.
  */
-export default function Chat({ path, placeholder = 'Write a message…', emptyTitle = 'No messages yet', emptyText = 'Start the conversation.', className = '' }) {
+export default function Chat({ path, placeholder = 'Write a message…', emptyTitle = 'No messages yet', emptyText = 'Start the conversation.', className = '', canModerate }) {
   const key = path.join('/');
   const { user } = useAuth();
-  const { isManager } = useData();
+  const { isManager, users, projectById } = useData();
+  const moderator = canModerate ?? isManager;
   const lookup = useUserLookup();
   const toast = useToast();
   const { data: messages, loading } = useQuerySnapshot(
@@ -34,6 +76,51 @@ export default function Chat({ path, placeholder = 'Write a message…', emptyTi
   const inputRef = useRef(null);
   const stickToBottom = useRef(true);
   const [selected, setSelected] = useState(null);
+  const [suggest, setSuggest] = useState(null); // { query, start, active }
+
+  // Who can be tagged: everyone who can read this chat, except yourself.
+  const mentionable = useMemo(() => {
+    let allowed;
+    if (path[0] === 'dms') {
+      const ids = String(path[1]).split('_');
+      allowed = (u) => ids.includes(u.id);
+    } else {
+      const members = projectById[path[1]]?.members || [];
+      allowed = (u) => isManagerRole(u.role) || members.includes(u.id);
+    }
+    return users.filter((u) => u.id !== user.uid && allowed(u));
+  }, [users, projectById, key, user.uid]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const suggestions = useMemo(() => {
+    if (!suggest) return [];
+    const q = suggest.query.toLowerCase();
+    return mentionable
+      .filter((u) => !q || u.displayName.toLowerCase().split(/\s+/).some((w) => w.startsWith(q)) || u.displayName.toLowerCase().startsWith(q) || u.githubLogin?.toLowerCase().startsWith(q))
+      .slice(0, 6);
+  }, [suggest, mentionable]);
+
+  const updateSuggest = (value, caret) => {
+    const m = MENTION_QUERY.exec(value.slice(0, caret));
+    setSuggest(m && mentionable.length ? { query: m[1], start: caret - m[1].length - 1, active: 0 } : null);
+  };
+
+  const insertMention = (u) => {
+    const el = inputRef.current;
+    const caret = el?.selectionStart ?? text.length;
+    const before = text.slice(0, suggest.start);
+    const after = text.slice(caret);
+    const insert = `@${u.displayName} `;
+    const next = `${before}${insert}${after.replace(/^ /, '')}`;
+    setText(next);
+    setSuggest(null);
+    requestAnimationFrame(() => {
+      el?.focus();
+      const pos = before.length + insert.length;
+      el?.setSelectionRange(pos, pos);
+    });
+  };
+
+  useEffect(() => setSuggest(null), [key]);
 
   useLayoutEffect(() => {
     const el = listRef.current;
@@ -63,9 +150,12 @@ export default function Chat({ path, placeholder = 'Write a message…', emptyTi
     const value = text.trim();
     if (!value) return;
     setText('');
+    setSuggest(null);
     stickToBottom.current = true;
+    const body = value.slice(0, 4000);
+    const mentions = findMentions(body, mentionable).slice(0, 20);
     try {
-      await addDoc(collection(db, ...path), { text: value.slice(0, 4000), authorId: user.uid, createdAt: serverTimestamp() });
+      await addDoc(collection(db, ...path), { text: body, authorId: user.uid, createdAt: serverTimestamp(), ...(mentions.length ? { mentions } : {}) });
     } catch (err) {
       setText(value);
       toast.error(err);
@@ -81,6 +171,25 @@ export default function Chat({ path, placeholder = 'Write a message…', emptyTi
   };
 
   const onKeyDown = (e) => {
+    if (suggest && suggestions.length) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const step = e.key === 'ArrowDown' ? 1 : -1;
+        setSuggest((s) => ({ ...s, active: (s.active + step + suggestions.length) % suggestions.length }));
+        return;
+      }
+      if ((e.key === 'Enter' || e.key === 'Tab') && !e.nativeEvent.isComposing) {
+        e.preventDefault();
+        insertMention(suggestions[suggest.active] || suggestions[0]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setSuggest(null);
+        return;
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !isTouch()) {
       e.preventDefault();
       send();
@@ -135,16 +244,16 @@ export default function Chat({ path, placeholder = 'Write a message…', emptyTi
                           <span className="msg-time">{formatTime(m.at)}</span>
                         </div>
                       )}
-                      <div className="msg-text">
-                        <Linkify text={m.text} />
+                      <div className={`msg-text ${m.mentions?.includes(user.uid) ? 'mentions-me' : ''}`}>
+                        <MessageText text={m.text} mentions={m.mentions} lookup={lookup} meId={user.uid} />
                       </div>
                     </div>
-                    {(mine || isManager) && (
+                    {(mine || moderator) && (
                       <button className="btn-icon sm msg-action" onClick={(e) => {
                           e.stopPropagation();
                           remove(m.id);
                         }}
-                        aria-label="Delete message" title="Delete">
+                        aria-label="Delete message" data-tip="Delete">
                         <Trash2 size={14} />
                       </button>
                     )}
@@ -156,11 +265,49 @@ export default function Chat({ path, placeholder = 'Write a message…', emptyTi
         )}
       </div>
       <form className="composer" onSubmit={send}>
+        <AnimatePresence>
+          {suggest && suggestions.length > 0 && (
+            <motion.div
+              className="mention-menu"
+              role="listbox"
+              aria-label="Tag someone"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 6, transition: { duration: 0.1 } }}
+              transition={{ duration: 0.12 }}
+            >
+              <div className="mention-head">
+                <AtSign size={12} /> Tag someone
+              </div>
+              {suggestions.map((u, i) => (
+                <button
+                  key={u.id}
+                  type="button"
+                  role="option"
+                  aria-selected={i === suggest.active}
+                  className={`mention-option ${i === suggest.active ? 'active' : ''}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onPointerEnter={() => setSuggest((s) => (s ? { ...s, active: i } : s))}
+                  onClick={() => insertMention(u)}
+                >
+                  <Avatar user={u} size={22} status tip={false} />
+                  <span className="grow">{u.displayName}</span>
+                  {u.githubLogin && <span className="muted small">@{u.githubLogin}</span>}
+                </button>
+              ))}
+            </motion.div>
+          )}
+        </AnimatePresence>
         <textarea
           ref={inputRef}
           rows={1}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            setText(e.target.value);
+            updateSuggest(e.target.value, e.target.selectionStart ?? e.target.value.length);
+          }}
+          onSelect={(e) => updateSuggest(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)}
+          onBlur={() => setTimeout(() => setSuggest(null), 120)}
           onKeyDown={onKeyDown}
           placeholder={placeholder}
           maxLength={4000}

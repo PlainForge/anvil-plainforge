@@ -14,7 +14,7 @@ export default function ViewHeader({ back, backLabel = 'Back', icon, title, subt
           className={`btn-icon back-btn ${back ? '' : 'mobile-only'}`}
           onClick={() => navigate(back || '/')}
           aria-label={backLabel}
-          title={backLabel}
+          data-tip={backLabel}
         >
           <ChevronLeft size={20} />
         </button>

@@ -6,7 +6,8 @@ import { Readable } from 'node:stream';
 import { GoogleAuth } from 'google-auth-library';
 import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { getFirestore, FieldValue } from 'firebase-admin/firestore';
+import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
+import { onDocumentCreated, onDocumentUpdated, onDocumentWritten } from 'firebase-functions/v2/firestore';
 
 initializeApp();
 setGlobalOptions({ region: 'us-central1', maxInstances: 10 });
@@ -22,12 +23,35 @@ const GITHUB_APP_ID = defineString('GITHUB_APP_ID', {
   description: 'App ID of the GitHub App installed on the organization',
 });
 const GITHUB_APP_PRIVATE_KEY = defineSecret('GITHUB_APP_PRIVATE_KEY');
+// Shared secret GitHub signs issue webhooks with. See README > GitHub issue sync.
+const GITHUB_WEBHOOK_SECRET = defineSecret('GITHUB_WEBHOOK_SECRET');
 
 const db = getFirestore();
 const auth = getAuth();
 
 const RANK = { owner: 3, coowner: 2, contributor: 1 };
 const rank = (role) => RANK[role] ?? 0;
+
+/** Which sections a project has. Custom projects choose theirs; the fixed types always have their own. */
+function hasFeature(project, feature) {
+  if (!project) return false;
+  if (project.type === 'custom') return project.features?.[feature] === true;
+  if (feature === 'library') return project.type === 'content';
+  return feature === 'tasks' || feature === 'chat';
+}
+
+/** Loads a project and makes sure the caller can open it. */
+async function getProjectFor(caller, projectId) {
+  if (typeof projectId !== 'string' || !projectId || projectId.includes('/')) {
+    throw new HttpsError('invalid-argument', 'Missing project.');
+  }
+  const snap = await db.doc(`projects/${projectId}`).get();
+  if (!snap.exists) throw new HttpsError('not-found', 'Project not found.');
+  if (rank(caller.role) < 2 && !(snap.data().members || []).includes(caller.uid)) {
+    throw new HttpsError('permission-denied', 'You are not in this project.');
+  }
+  return { id: snap.id, ref: snap.ref, ...snap.data() };
+}
 
 function github(path, token) {
   return fetch(`https://api.github.com${path}`, {
@@ -205,11 +229,13 @@ function githubAppJwt(appId, privateKey) {
 async function githubJson(path, token, init = {}) {
   const res = await fetch(`https://api.github.com${path}`, {
     ...init,
+    body: init.body === undefined ? undefined : JSON.stringify(init.body),
     headers: {
       Authorization: `Bearer ${token}`,
       Accept: 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
       'User-Agent': 'anvil-plainforge-app',
+      ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }),
     },
   });
   if (!res.ok) {
@@ -217,7 +243,36 @@ async function githubJson(path, token, init = {}) {
     err.status = res.status;
     throw err;
   }
-  return res.json();
+  return res.status === 204 ? null : res.json();
+}
+
+/** The GitHub App's id and private key, or a failed-precondition error when they aren't set up. */
+function githubAppCredentials() {
+  const appId = GITHUB_APP_ID.value();
+  let privateKey = '';
+  try {
+    privateKey = GITHUB_APP_PRIVATE_KEY.value() || '';
+  } catch {
+    privateKey = '';
+  }
+  if (!appId || !privateKey.includes('PRIVATE KEY')) {
+    throw new HttpsError('failed-precondition', 'The GitHub App is not set up yet.');
+  }
+  // Keys pasted as a single line contain literal "\n" sequences.
+  return { appId, privateKey: privateKey.replace(/\\n/g, '\n') };
+}
+
+let installationToken = { token: null, exp: 0 };
+/** Access token of the App's installation on the organization (cached until shortly before it expires). */
+async function githubInstallationToken() {
+  if (installationToken.token && installationToken.exp - 5 * 60 * 1000 > Date.now()) return installationToken.token;
+  const { appId, privateKey } = githubAppCredentials();
+  const jwt = githubAppJwt(appId, privateKey);
+  const org = GITHUB_ORG.value();
+  const installation = await githubJson(`/orgs/${encodeURIComponent(org)}/installation`, jwt);
+  const res = await githubJson(`/app/installations/${installation.id}/access_tokens`, jwt, { method: 'POST' });
+  installationToken = { token: res.token, exp: Date.parse(res.expires_at) || Date.now() + 30 * 60 * 1000 };
+  return res.token;
 }
 
 let repoCache = { at: 0, repos: null };
@@ -232,24 +287,15 @@ export const listOrgRepos = onCall({ secrets: [GITHUB_APP_PRIVATE_KEY] }, async 
     return { repos: repoCache.repos };
   }
 
-  const appId = GITHUB_APP_ID.value();
-  let privateKey = '';
   try {
-    privateKey = GITHUB_APP_PRIVATE_KEY.value() || '';
+    githubAppCredentials();
   } catch {
-    privateKey = '';
-  }
-  if (!appId || !privateKey.includes('PRIVATE KEY')) {
     throw new HttpsError('failed-precondition', 'The repository list is not set up yet (GitHub App missing).');
   }
-  // Keys pasted as a single line contain literal "\n" sequences.
-  privateKey = privateKey.replace(/\\n/g, '\n');
 
   const org = GITHUB_ORG.value();
   try {
-    const jwt = githubAppJwt(appId, privateKey);
-    const installation = await githubJson(`/orgs/${encodeURIComponent(org)}/installation`, jwt);
-    const { token } = await githubJson(`/app/installations/${installation.id}/access_tokens`, jwt, { method: 'POST' });
+    const token = await githubInstallationToken();
 
     const repos = [];
     for (let page = 1; page <= 20; page++) {
@@ -469,4 +515,482 @@ export const media = onRequest({ timeoutSeconds: 300, memory: '512MiB', cors: tr
     if (!res.headersSent) res.status(502).send('Could not load the file.');
     else res.destroy();
   }
+});
+
+/* ───────────────────────── Google Drive folder browser ─────────────────────────
+ * Content projects can link a shared Drive folder. People adding a video or image pick the file
+ * from that folder inside the app instead of copying its share link. The folder (or the files in
+ * it) must be readable by the functions' service account, exactly like in-app playback.
+ */
+
+const DRIVE_ID_RE = /^[\w-]{10,}$/;
+
+function driveFolderIdOf(url) {
+  if (typeof url !== 'string') return null;
+  if (DRIVE_ID_RE.test(url.trim())) return url.trim();
+  for (const p of [/\/folders\/([\w-]{10,})/, /[?&]id=([\w-]{10,})/]) {
+    const m = url.match(p);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+async function driveApi(pathAndQuery) {
+  const client = await driveAuth.getClient();
+  const { token } = await client.getAccessToken();
+  const res = await fetch(`https://www.googleapis.com/drive/v3/${pathAndQuery}`, { headers: { Authorization: `Bearer ${token}` } });
+  if (!res.ok) {
+    const err = new Error(`Drive ${pathAndQuery} failed with ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
+  return res.json();
+}
+
+const driveMeta = (id) => driveApi(`files/${encodeURIComponent(id)}?fields=id,name,parents,mimeType&supportsAllDrives=true`);
+
+/** Lists one folder of the project's linked Drive folder (the folder itself or one inside it). */
+export const listDriveFolder = onCall(async (request) => {
+  const caller = await getCaller(request);
+  const project = await getProjectFor(caller, request.data?.projectId);
+  const rootId = driveFolderIdOf(project.driveFolder);
+  if (!rootId) throw new HttpsError('failed-precondition', 'This project has no Google Drive folder linked.');
+  const requested = request.data?.folderId;
+  const targetId = typeof requested === 'string' && DRIVE_ID_RE.test(requested) ? requested : rootId;
+
+  try {
+    // Walk up from the requested folder: it must be the linked folder or sit inside it.
+    const trail = [];
+    let cur = await driveMeta(targetId);
+    trail.unshift({ id: cur.id, name: cur.name });
+    for (let depth = 0; cur.id !== rootId; depth++) {
+      const parent = cur.parents?.[0];
+      if (!parent || depth >= 12) throw new HttpsError('permission-denied', 'That folder is outside the project folder.');
+      cur = await driveMeta(parent);
+      trail.unshift({ id: cur.id, name: cur.name });
+    }
+    if (cur.mimeType !== 'application/vnd.google-apps.folder') {
+      throw new HttpsError('failed-precondition', 'The linked Drive link is not a folder.');
+    }
+
+    const q = encodeURIComponent(`'${targetId}' in parents and trashed = false`);
+    const fields = encodeURIComponent('nextPageToken,files(id,name,mimeType,modifiedTime,size,videoMediaMetadata(durationMillis))');
+    const files = [];
+    let pageToken = '';
+    for (let page = 0; page < 5; page++) {
+      const data = await driveApi(
+        `files?q=${q}&fields=${fields}&orderBy=folder,modifiedTime desc&pageSize=200&supportsAllDrives=true&includeItemsFromAllDrives=true${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`,
+      );
+      files.push(...(data.files || []));
+      if (!data.nextPageToken) break;
+      pageToken = data.nextPageToken;
+    }
+
+    const key = await getMediaKey();
+    const exp = Math.floor(Date.now() / 1000) + MEDIA_TOKEN_TTL_S;
+    return {
+      folder: { id: targetId, name: trail[trail.length - 1].name, url: `https://drive.google.com/drive/folders/${targetId}` },
+      trail,
+      files: files.map((f) => {
+        const isFolder = f.mimeType === 'application/vnd.google-apps.folder';
+        return {
+          id: f.id,
+          name: f.name,
+          mimeType: f.mimeType,
+          isFolder,
+          modifiedTime: f.modifiedTime || null,
+          link: isFolder ? `https://drive.google.com/drive/folders/${f.id}` : `https://drive.google.com/file/d/${f.id}/view`,
+          // Lets the app show the file's thumbnail through the media proxy.
+          token: isFolder ? null : signMedia({ f: f.id, k: null, exp }, key),
+        };
+      }),
+    };
+  } catch (err) {
+    if (err instanceof HttpsError) throw err;
+    console.error('listDriveFolder failed', err);
+    if (err.status === 403 || err.status === 404) {
+      throw new HttpsError('failed-precondition', 'The app cannot open this Drive folder. Share it with the app\'s service account as Viewer.');
+    }
+    throw new HttpsError('unavailable', 'Could not load the Drive folder. Try again.');
+  }
+});
+
+/* ───────────────────────── Posting a video completes its tasks ─────────────────────────
+ * When a library item is marked as posted, every task that links it moves to Completed. The column
+ * it came from is kept in `autoDone`, so marking the item as not posted (by accident) puts the task
+ * back where it was. Moving the task by hand clears `autoDone`.
+ */
+export const onItemPostedChange = onDocumentUpdated('projects/{pid}/items/{iid}', async (event) => {
+  const before = event.data.before.data();
+  const after = event.data.after.data();
+  if (!before || !after || !!before.posted === !!after.posted) return;
+  const { pid, iid } = event.params;
+  const tasks = db.collection(`projects/${pid}/tasks`);
+  const now = FieldValue.serverTimestamp();
+  const batch = db.batch();
+  let writes = 0;
+
+  if (after.posted) {
+    const snap = await tasks.where('items', 'array-contains', iid).get();
+    snap.forEach((t) => {
+      const status = t.data().status || 'todo';
+      if (status === 'done') return;
+      batch.update(t.ref, { status: 'done', completedAt: now, updatedAt: now, autoDone: { from: status, itemId: iid } });
+      writes++;
+    });
+  } else {
+    const snap = await tasks.where('autoDone.itemId', '==', iid).get();
+    for (const t of snap.docs) {
+      const task = t.data();
+      // Another linked item that is still posted keeps the task completed.
+      const others = (task.items || []).filter((id) => id !== iid);
+      const otherSnaps = others.length ? await db.getAll(...others.map((id) => db.doc(`projects/${pid}/items/${id}`))) : [];
+      const stillPosted = otherSnaps.find((s) => s.exists && s.data().posted);
+      if (stillPosted) {
+        batch.update(t.ref, { 'autoDone.itemId': stillPosted.id });
+      } else if (task.status === 'done') {
+        batch.update(t.ref, { status: task.autoDone.from || 'todo', completedAt: null, updatedAt: now, autoDone: FieldValue.delete() });
+      } else {
+        batch.update(t.ref, { autoDone: FieldValue.delete() });
+      }
+      writes++;
+    }
+  }
+  if (writes) await batch.commit();
+});
+
+/* ───────────────────────── GitHub issue sync ─────────────────────────
+ * Projects with a linked repository get a task for every issue (task id `gh-<issue id>`).
+ *   GitHub → app: the `githubWebhook` endpoint receives `issues` events from the GitHub App.
+ *   App → GitHub: `onTaskStatusChange` closes the issue when its task is completed and reopens it
+ *   when the task leaves Completed. Moving between To do and In progress doesn't touch GitHub.
+ */
+
+const repoNameOf = (project) => {
+  const name = project?.repoFullName || project?.repo?.match(/github\.com\/([^/]+\/[^/?#]+)/)?.[1]?.replace(/\.git$/, '') || '';
+  return /^[\w.-]+\/[\w.-]+$/.test(name) ? name : '';
+};
+
+let loginCache = { at: 0, map: null };
+/** GitHub login (lowercase) → app user id, for active users. */
+async function usersByLogin() {
+  if (loginCache.map && Date.now() - loginCache.at < 60_000) return loginCache.map;
+  const snap = await db.collection('users').get();
+  const map = new Map();
+  snap.forEach((u) => {
+    const d = u.data();
+    if (d.githubLogin && !d.removed) map.set(d.githubLogin.toLowerCase(), u.id);
+  });
+  loginCache = { at: Date.now(), map };
+  return map;
+}
+
+async function taskFromIssue(issue, repo) {
+  const logins = await usersByLogin();
+  const closed = issue.state === 'closed';
+  const now = FieldValue.serverTimestamp();
+  const created = Date.parse(issue.created_at);
+  return {
+    title: String(issue.title || `Issue #${issue.number}`).slice(0, 200),
+    description: String(issue.body || '').slice(0, 8000),
+    status: closed ? 'done' : 'todo',
+    priority: 'medium',
+    assignees: [...new Set((issue.assignees || []).map((a) => logins.get(String(a.login).toLowerCase())).filter(Boolean))],
+    dueDate: null,
+    createdBy: logins.get(String(issue.user?.login || '').toLowerCase()) || 'github',
+    createdAt: Number.isFinite(created) ? Timestamp.fromMillis(created) : now,
+    updatedAt: now,
+    completedAt: closed ? now : null,
+    github: githubFields(issue, repo),
+  };
+}
+
+const githubFields = (issue, repo) => ({
+  id: issue.id,
+  number: issue.number,
+  url: issue.html_url,
+  repo,
+  state: issue.state === 'closed' ? 'closed' : 'open',
+  author: issue.user?.login || null,
+});
+
+/** Applies one `issues` webhook event to a project's task board. */
+async function applyIssueEvent(projectRef, payload, repo) {
+  const { action, issue } = payload;
+  const ref = projectRef.collection('tasks').doc(`gh-${issue.id}`);
+  if (action === 'deleted' || action === 'transferred') {
+    await db.recursiveDelete(ref);
+    return;
+  }
+  const snap = await ref.get();
+  if (!snap.exists) {
+    await ref.set(await taskFromIssue(issue, repo));
+    return;
+  }
+  const task = snap.data();
+  const closed = issue.state === 'closed';
+  const now = FieldValue.serverTimestamp();
+  const update = { github: githubFields(issue, repo), updatedAt: now };
+  if (action === 'edited' || action === 'opened') {
+    update.title = String(issue.title || task.title).slice(0, 200);
+    update.description = String(issue.body || '').slice(0, 8000);
+  }
+  if (action === 'assigned' || action === 'unassigned') {
+    const uid = (await usersByLogin()).get(String(payload.assignee?.login || '').toLowerCase());
+    if (uid) update.assignees = action === 'assigned' ? FieldValue.arrayUnion(uid) : FieldValue.arrayRemove(uid);
+  }
+  if (closed && task.status !== 'done') {
+    update.status = 'done';
+    update.completedAt = now;
+  } else if (!closed && task.status === 'done') {
+    update.status = 'todo';
+    update.completedAt = null;
+  }
+  await ref.update(update);
+}
+
+/** Projects (with a task board) linked to this repository. */
+async function projectsForRepo(fullName) {
+  const want = String(fullName || '').toLowerCase();
+  const snap = await db.collection('projects').get();
+  return snap.docs.filter((p) => hasFeature(p.data(), 'tasks') && repoNameOf(p.data()).toLowerCase() === want);
+}
+
+/** Creates tasks for the repository's open issues that don't have one yet. */
+async function importOpenIssues(projectRef, repo) {
+  const token = await githubInstallationToken();
+  const [owner, name] = repo.split('/');
+  const issues = [];
+  for (let page = 1; page <= 5; page++) {
+    const data = await githubJson(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues?state=open&per_page=100&page=${page}`, token);
+    issues.push(...data.filter((i) => !i.pull_request));
+    if (data.length < 100) break;
+  }
+  if (!issues.length) return 0;
+  const refs = issues.map((i) => projectRef.collection('tasks').doc(`gh-${i.id}`));
+  const existing = await db.getAll(...refs);
+  const writer = db.bulkWriter();
+  let created = 0;
+  for (const [n, issue] of issues.entries()) {
+    if (existing[n].exists) continue;
+    writer.set(refs[n], await taskFromIssue(issue, repo));
+    created++;
+  }
+  await writer.close();
+  return created;
+}
+
+/** Receives `issues` events from the GitHub App (signed with GITHUB_WEBHOOK_SECRET). */
+export const githubWebhook = onRequest({ secrets: [GITHUB_WEBHOOK_SECRET] }, async (req, res) => {
+  if (req.method !== 'POST') {
+    res.set('Allow', 'POST').status(405).end();
+    return;
+  }
+  let secret = '';
+  try {
+    secret = GITHUB_WEBHOOK_SECRET.value() || '';
+  } catch {
+    secret = '';
+  }
+  if (!secret) {
+    res.status(503).send('Webhook secret is not configured.');
+    return;
+  }
+  const given = Buffer.from(String(req.get('x-hub-signature-256') || ''));
+  const expected = Buffer.from(`sha256=${createHmac('sha256', secret).update(req.rawBody || Buffer.alloc(0)).digest('hex')}`);
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+    res.status(401).send('Bad signature.');
+    return;
+  }
+
+  const event = req.get('x-github-event');
+  const payload = req.body || {};
+  if (event !== 'issues' || !payload.issue || payload.issue.pull_request || !payload.repository?.full_name) {
+    res.status(202).send('Ignored.');
+    return;
+  }
+  try {
+    const repo = payload.repository.full_name;
+    const projects = await projectsForRepo(repo);
+    await Promise.all(projects.map((p) => applyIssueEvent(p.ref, payload, repoNameOf(p.data()) || repo)));
+    res.status(200).send(`Synced ${projects.length} project(s).`);
+  } catch (err) {
+    console.error('githubWebhook failed', err);
+    res.status(500).send('Sync failed.');
+  }
+});
+
+/** Closes or reopens the GitHub issue when its task moves into or out of Completed in the app. */
+export const onTaskStatusChange = onDocumentUpdated({ document: 'projects/{pid}/tasks/{tid}', secrets: [GITHUB_APP_PRIVATE_KEY] }, async (event) => {
+  const before = event.data.before.data();
+  const after = event.data.after.data();
+  const gh = after?.github;
+  if (!gh?.repo || !gh.number || (before?.status || 'todo') === (after.status || 'todo')) return;
+  const wantClosed = after.status === 'done';
+  if (wantClosed === (gh.state === 'closed')) return;
+  const [owner, name] = gh.repo.split('/');
+  try {
+    const token = await githubInstallationToken();
+    await githubJson(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues/${Number(gh.number)}`, token, {
+      method: 'PATCH',
+      body: wantClosed ? { state: 'closed', state_reason: 'completed' } : { state: 'open' },
+    });
+    await event.data.after.ref.update({ 'github.state': wantClosed ? 'closed' : 'open' });
+  } catch (err) {
+    console.error(`Could not ${wantClosed ? 'close' : 'reopen'} ${gh.repo}#${gh.number}`, err);
+  }
+});
+
+/** Imports open issues when a repository is first linked to a project (or its task board is turned on). */
+export const onProjectRepoLinked = onDocumentWritten({ document: 'projects/{pid}', secrets: [GITHUB_APP_PRIVATE_KEY] }, async (event) => {
+  const after = event.data.after?.data();
+  if (!after) return;
+  const before = event.data.before?.data();
+  const repo = repoNameOf(after);
+  if (!repo || !hasFeature(after, 'tasks')) return;
+  if (before && repoNameOf(before) === repo && hasFeature(before, 'tasks')) return;
+  try {
+    await importOpenIssues(event.data.after.ref, repo);
+  } catch (err) {
+    console.warn(`Importing issues of ${repo} failed`, err.message);
+  }
+});
+
+/** "Import open issues" button in project settings (managers). */
+export const syncRepoIssues = onCall({ secrets: [GITHUB_APP_PRIVATE_KEY] }, async (request) => {
+  const caller = await getCaller(request);
+  if (rank(caller.role) < 2) throw new HttpsError('permission-denied', 'Only owners and co-owners can do this.');
+  const project = await getProjectFor(caller, request.data?.projectId);
+  const repo = repoNameOf(project);
+  if (!repo) throw new HttpsError('failed-precondition', 'This project has no GitHub repository linked.');
+  if (!hasFeature(project, 'tasks')) throw new HttpsError('failed-precondition', 'This project has no task board.');
+  try {
+    return { created: await importOpenIssues(project.ref, repo) };
+  } catch (err) {
+    if (err instanceof HttpsError) throw err;
+    console.error('syncRepoIssues failed', err);
+    if (err.status === 404 || err.status === 403) {
+      throw new HttpsError('failed-precondition', 'The GitHub App cannot read issues of this repository. Give it the Issues permission.');
+    }
+    throw new HttpsError('unavailable', 'Could not reach GitHub. Try again.');
+  }
+});
+
+/* ───────────────────────── Clearing tasks ───────────────────────── */
+
+/** Deletes the chosen tasks of a project, with their discussions (owners and co-owners). */
+export const clearTasks = onCall(async (request) => {
+  const caller = await getCaller(request);
+  if (rank(caller.role) < 2) throw new HttpsError('permission-denied', 'Only owners and co-owners can clear tasks.');
+  const project = await getProjectFor(caller, request.data?.projectId);
+  const ids = request.data?.taskIds;
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > 2000) throw new HttpsError('invalid-argument', 'Choose between 1 and 2000 tasks.');
+  const valid = [...new Set(ids.filter((id) => typeof id === 'string' && /^[\w-]{1,200}$/.test(id)))];
+  const writer = db.bulkWriter();
+  for (let i = 0; i < valid.length; i += 25) {
+    await Promise.all(valid.slice(i, i + 25).map((id) => db.recursiveDelete(project.ref.collection('tasks').doc(id), writer)));
+  }
+  await writer.close();
+  return { deleted: valid.length };
+});
+
+/* ───────────────────────── Notifications ─────────────────────────
+ * notifications/{uid}/items/{id}: written only here, read and dismissed by their owner.
+ *   - mention: someone tagged the user (@name) in a chat, discussion or direct message.
+ *   - dm: a new direct message (one notification per conversation, counting unread messages).
+ * A mention only notifies people who can actually read the message.
+ */
+
+const snippet = (text) => String(text || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+
+async function activeUsers(ids) {
+  const unique = [...new Set(ids.filter((id) => typeof id === 'string' && id && !id.includes('/')))].slice(0, 20);
+  if (!unique.length) return [];
+  const snaps = await db.getAll(...unique.map((id) => db.doc(`users/${id}`)));
+  return snaps.filter((s) => s.exists && !s.data().removed).map((s) => ({ id: s.id, ...s.data() }));
+}
+
+async function notifyMentions({ message, project, link, context }) {
+  const mentioned = (Array.isArray(message.mentions) ? message.mentions : []).filter((id) => id !== message.authorId);
+  if (!mentioned.length) return;
+  const users = await activeUsers(mentioned);
+  const batch = db.batch();
+  let writes = 0;
+  for (const u of users) {
+    const canRead = !project || rank(u.role) >= 2 || (project.members || []).includes(u.id);
+    if (!canRead) continue;
+    batch.set(db.collection(`notifications/${u.id}/items`).doc(), {
+      type: 'mention',
+      actorId: message.authorId,
+      text: snippet(message.text),
+      link,
+      context,
+      read: false,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+    writes++;
+  }
+  if (writes) await batch.commit();
+}
+
+async function projectMessageContext(pid, kind, id) {
+  const project = (await db.doc(`projects/${pid}`).get()).data();
+  if (!project) return null;
+  if (kind === 'chat') return { project, link: `/projects/${pid}/chat`, context: `${project.name} · Group chat` };
+  const sub = (await db.doc(`projects/${pid}/${kind}/${id}`).get()).data();
+  const path = kind === 'items' ? 'items' : 'tasks';
+  return { project, link: `/projects/${pid}/${path}/${id}`, context: `${sub?.title || (kind === 'items' ? 'Library item' : 'Task')} · ${project.name}` };
+}
+
+export const onProjectChatMessage = onDocumentCreated('projects/{pid}/messages/{mid}', async (event) => {
+  const message = event.data?.data();
+  if (!message?.mentions?.length) return;
+  const ctx = await projectMessageContext(event.params.pid, 'chat');
+  if (ctx) await notifyMentions({ message, ...ctx });
+});
+
+export const onItemComment = onDocumentCreated('projects/{pid}/items/{iid}/comments/{cid}', async (event) => {
+  const message = event.data?.data();
+  if (!message?.mentions?.length) return;
+  const ctx = await projectMessageContext(event.params.pid, 'items', event.params.iid);
+  if (ctx) await notifyMentions({ message, ...ctx });
+});
+
+export const onTaskComment = onDocumentCreated('projects/{pid}/tasks/{tid}/comments/{cid}', async (event) => {
+  const message = event.data?.data();
+  if (!message?.mentions?.length) return;
+  const ctx = await projectMessageContext(event.params.pid, 'tasks', event.params.tid);
+  if (ctx) await notifyMentions({ message, ...ctx });
+});
+
+/** Direct messages: conversation id is the two user ids, sorted and joined with "_". */
+export const onDirectMessage = onDocumentCreated('dms/{cid}/messages/{mid}', async (event) => {
+  const message = event.data?.data();
+  if (!message) return;
+  const parts = event.params.cid.split('_');
+  const otherId = parts.find((p) => p !== message.authorId);
+  if (parts.length !== 2 || !parts.includes(message.authorId) || !otherId) return;
+  const [other] = await activeUsers([otherId]);
+  if (!other) return;
+  const link = `/users/${message.authorId}?chat=1`;
+
+  if ((message.mentions || []).includes(otherId)) {
+    await notifyMentions({ message: { ...message, mentions: [otherId] }, project: null, link, context: 'Direct message' });
+    return;
+  }
+  const ref = db.doc(`notifications/${otherId}/items/dm_${event.params.cid}`);
+  await db.runTransaction(async (tx) => {
+    const prev = await tx.get(ref);
+    const count = prev.exists && prev.data().read === false ? (prev.data().count || 1) + 1 : 1;
+    tx.set(ref, {
+      type: 'dm',
+      actorId: message.authorId,
+      text: snippet(message.text),
+      link,
+      context: 'Direct message',
+      count,
+      read: false,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+  });
 });

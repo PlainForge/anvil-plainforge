@@ -4,6 +4,8 @@ import { DataProvider } from './context/DataContext';
 import { AnvilMark } from './components/Icons';
 import Login from './views/Login';
 import Shell from './Shell';
+import TooltipLayer from './components/Tooltip';
+import { useLatestVersion } from './hooks/useLatestVersion';
 
 function Splash() {
   return (
@@ -17,8 +19,11 @@ function Splash() {
 
 export default function App() {
   const { status } = useAuth();
+  useLatestVersion();
   const screen = status === 'ready' ? 'app' : status === 'loading' ? 'splash' : 'login';
   return (
+    <>
+    <TooltipLayer />
     <AnimatePresence mode="wait">
       <motion.div key={screen} className="fill" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.25 }}>
         {screen === 'app' ? (
@@ -32,5 +37,6 @@ export default function App() {
         )}
       </motion.div>
     </AnimatePresence>
+    </>
   );
 }

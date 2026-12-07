@@ -1,15 +1,33 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { X } from 'lucide-react';
 
+// Open modals, innermost last: Escape closes only the top one (e.g. a picker opened from a form).
+const stack = [];
+
 export default function Modal({ open, onClose, title, children, footer, size = 'md' }) {
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
   useEffect(() => {
     if (!open) return undefined;
-    const onKey = (e) => e.key === 'Escape' && onClose?.();
+    const token = {};
+    stack.push(token);
+    const onKey = (e) => e.key === 'Escape' && stack[stack.length - 1] === token && closeRef.current?.();
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      stack.splice(stack.indexOf(token), 1);
+    };
+  }, [open]);
+
+  // Phones: once the on-screen keyboard has opened, bring the focused field into view.
+  const onFocusIn = (e) => {
+    if (!window.matchMedia('(pointer: coarse)').matches || !e.target.matches('input, textarea, [contenteditable="true"]')) return;
+    const el = e.target;
+    setTimeout(() => el.isConnected && el.scrollIntoView({ block: 'center', behavior: 'smooth' }), 320);
+  };
 
   return createPortal(
     <AnimatePresence>
@@ -37,7 +55,9 @@ export default function Modal({ open, onClose, title, children, footer, size = '
                 <X size={18} />
               </button>
             </header>
-            <div className="modal-body">{children}</div>
+            <div className="modal-body" onFocus={onFocusIn}>
+              {children}
+            </div>
             {footer && <footer className="modal-footer">{footer}</footer>}
           </motion.div>
         </motion.div>

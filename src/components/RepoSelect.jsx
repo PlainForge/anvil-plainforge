@@ -134,7 +134,7 @@ export default function RepoSelect({ value, onChange }) {
                     }
                   }}
                 />
-                <button type="button" className="btn-icon" onClick={() => fetchRepos(true)} disabled={loading} title="Refresh list" aria-label="Refresh list">
+                <button type="button" className="btn-icon" onClick={() => fetchRepos(true)} disabled={loading} data-tip="Refresh list" aria-label="Refresh list">
                   <RefreshCw size={15} className={loading ? 'spin' : ''} />
                 </button>
               </div>

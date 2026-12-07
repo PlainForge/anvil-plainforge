@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { useParams, useSearchParams } from 'react-router';
-import { ExternalLink, FolderX, LayoutGrid, ListTodo, Lock, MessagesSquare, Settings, Users } from 'lucide-react';
+import { ExternalLink, FolderOpen, FolderX, LayoutGrid, ListTodo, Lock, MessagesSquare, Settings, Shapes, Users } from 'lucide-react';
 import { useData } from '../context/DataContext';
-import { PROJECT_TYPES } from '../lib/constants';
+import { PROJECT_TYPES, projectHas } from '../lib/constants';
+import { driveFolderId, driveFolderUrl } from '../lib/drive';
 import ViewHeader from '../components/ViewHeader';
 import EmptyState, { CenterSpinner } from '../components/EmptyState';
 import { AvatarStack } from '../components/Avatar';
@@ -13,16 +14,16 @@ import ProjectSettingsModal from '../components/ProjectSettingsModal';
 import ContentLibrary from './ContentLibrary';
 import TaskBoard from './TaskBoard';
 
-// Content projects have two sections; Tasks comes first and is the default.
-const CONTENT_TABS = [
+// Projects with both a task board and a library show them as tabs; Tasks comes first and is the default.
+const SECTION_TABS = [
   { value: 'tasks', label: 'Tasks', icon: ListTodo },
   { value: 'library', label: 'Library', icon: LayoutGrid },
 ];
 
-function ProjectTabs({ value, onChange }) {
+function ProjectTabs({ tabs, value, onChange }) {
   return (
     <nav className="project-tabs" role="tablist" aria-label="Project sections">
-      {CONTENT_TABS.map(({ value: v, label, icon: Icon }) => (
+      {tabs.map(({ value: v, label, icon: Icon }) => (
         <button key={v} type="button" role="tab" aria-selected={value === v} className={`project-tab ${value === v ? 'active' : ''}`} onClick={() => onChange(v)}>
           <Icon size={15} />
           {label}
@@ -35,7 +36,6 @@ function ProjectTabs({ value, onChange }) {
 export default function ProjectView({ tab = 'main' }) {
   const { projectId } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
-  const section = searchParams.get('tab') === 'library' ? 'library' : 'tasks';
   const { projectById, projectsLoading, canAccessProject, isManager, usersById } = useData();
   const [settings, setSettings] = useState(null);
   const project = projectById[projectId];
@@ -63,6 +63,13 @@ export default function ProjectView({ tab = 'main' }) {
   const meta = PROJECT_TYPES[project.type] || PROJECT_TYPES.content;
   const Icon = meta.icon;
   const members = (project.members || []).map((id) => usersById[id]).filter((u) => u && !u.removed);
+  const tabs = SECTION_TABS.filter((t) => projectHas(project, t.value));
+  const section = tabs.find((t) => t.value === searchParams.get('tab'))?.value || tabs[0]?.value || null;
+  const hasChat = projectHas(project, 'chat');
+  const folderId = projectHas(project, 'library') ? driveFolderId(project.driveFolder) : null;
+  const chat = (
+    <Chat path={['projects', project.id, 'messages']} placeholder={`Message ${project.name}`} emptyTitle="Group chat" emptyText="Messages here are visible to everyone in this project." />
+  );
 
   return (
     <div className="view">
@@ -72,19 +79,19 @@ export default function ProjectView({ tab = 'main' }) {
         subtitle={meta.label}
         actions={
           <>
-            <button className="members-btn" onClick={() => isManager && setSettings('members')} disabled={!isManager} title="Members">
+            <button className="members-btn" onClick={() => isManager && setSettings('members')} disabled={!isManager} data-tip={isManager ? 'Manage members' : 'Members'}>
               {members.length ? <AvatarStack users={members} max={4} size={26} /> : <Users size={16} />}
               <span className="hide-sm">{members.length} {members.length === 1 ? 'member' : 'members'}</span>
             </button>
             {isManager && (
-              <button className="btn-icon" onClick={() => setSettings('details')} title="Project settings" aria-label="Project settings">
+              <button className="btn-icon" onClick={() => setSettings('details')} data-tip="Project settings" aria-label="Project settings">
                 <Settings size={18} />
               </button>
             )}
           </>
         }
       >
-        {(project.description || project.link || project.repo) && (
+        {(project.description || project.link || project.repo || folderId) && (
           <div className="project-info">
             {project.description && <p className="project-desc">{project.description}</p>}
             <div className="project-links">
@@ -98,6 +105,11 @@ export default function ProjectView({ tab = 'main' }) {
                   <GitHubIcon size={14} /> {project.repoFullName || 'Repository'}
                 </a>
               )}
+              {folderId && (
+                <a className="btn btn-soft sm" href={driveFolderUrl(folderId)} target="_blank" rel="noreferrer">
+                  <FolderOpen size={14} /> Drive folder
+                </a>
+              )}
             </div>
           </div>
         )}
@@ -105,18 +117,25 @@ export default function ProjectView({ tab = 'main' }) {
 
       <div className="split">
         <div className="view-body">
-          {project.type === 'content' ? (
-            <>
-              <ProjectTabs value={section} onChange={(v) => setSearchParams(v === 'tasks' ? {} : { tab: v }, { replace: true })} />
-              {section === 'library' ? <ContentLibrary key="library" project={project} /> : <TaskBoard key="tasks" project={project} />}
-            </>
+          {tabs.length > 1 && <ProjectTabs tabs={tabs} value={section} onChange={(v) => setSearchParams(v === tabs[0].value ? {} : { tab: v }, { replace: true })} />}
+          {section === 'library' ? (
+            <ContentLibrary key="library" project={project} />
+          ) : section === 'tasks' ? (
+            <TaskBoard key="tasks" project={project} />
+          ) : hasChat ? (
+            // A project with only a group chat shows the chat as its page.
+            <div className="chat-page">{chat}</div>
           ) : (
-            <TaskBoard project={project} />
+            <EmptyState icon={<Shapes size={30} />} title="No sections yet">
+              {isManager ? 'Turn on a library, task board or group chat in project settings.' : 'An owner or co-owner can turn on sections for this project.'}
+            </EmptyState>
           )}
         </div>
-        <SidePanel title="Group chat" icon={MessagesSquare} storageKey="group-chat" openInitially={tab === 'chat'}>
-          <Chat path={['projects', project.id, 'messages']} placeholder={`Message ${project.name}`} emptyTitle="Group chat" emptyText="Messages here are visible to everyone in this project." />
-        </SidePanel>
+        {hasChat && section && (
+          <SidePanel title="Group chat" icon={MessagesSquare} storageKey="group-chat" openInitially={tab === 'chat'}>
+            {chat}
+          </SidePanel>
+        )}
       </div>
 
       {isManager && <ProjectSettingsModal open={!!settings} initialTab={settings || 'details'} onClose={() => setSettings(null)} project={project} />}

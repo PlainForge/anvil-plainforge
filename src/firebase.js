@@ -44,6 +44,9 @@ export const callables = {
   deleteProject: httpsCallable(functions, 'deleteProject'),
   listOrgRepos: httpsCallable(functions, 'listOrgRepos'),
   mediaTokens: httpsCallable(functions, 'mediaTokens'),
+  listDriveFolder: httpsCallable(functions, 'listDriveFolder'),
+  clearTasks: httpsCallable(functions, 'clearTasks'),
+  syncRepoIssues: httpsCallable(functions, 'syncRepoIssues'),
 };
 
 const region = env.VITE_FUNCTIONS_REGION || 'us-central1';

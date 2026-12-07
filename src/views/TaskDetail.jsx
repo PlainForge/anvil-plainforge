@@ -1,13 +1,14 @@
 import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { doc, updateDoc } from 'firebase/firestore';
-import { FileX, Lock, Pencil, MessageSquareText } from 'lucide-react';
+import { Bookmark, BookmarkCheck, ExternalLink, FileX, Lock, Pencil, MessageSquareText } from 'lucide-react';
 import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { useData, useUserLookup } from '../context/DataContext';
 import { useToast } from '../context/ToastContext';
 import { useDocSnapshot } from '../hooks/useFirestore';
-import { PRIORITIES, TASK_STATUSES } from '../lib/constants';
+import { PRIORITIES, TASK_STATUSES, projectHas } from '../lib/constants';
+import { GitHubIcon } from '../components/Icons';
 import { formatRelative } from '../lib/time';
 import ViewHeader from '../components/ViewHeader';
 import EmptyState, { CenterSpinner } from '../components/EmptyState';
@@ -23,7 +24,7 @@ export default function TaskDetail() {
   const { projectId, taskId } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { projectById, canAccessProject, isManager, projectsLoading } = useData();
+  const { projectById, canAccessProject, isManager, projectsLoading, tracked, setTracked } = useData();
   const lookup = useUserLookup();
   const toast = useToast();
   const project = projectById[projectId];
@@ -49,7 +50,17 @@ export default function TaskDetail() {
     );
 
   const canMove = isManager || task.assignees?.includes(user.uid);
-  const creator = lookup(task.createdBy);
+  const creator = task.createdBy === 'github' ? { id: 'github', displayName: task.github?.author ? `@${task.github.author} on GitHub` : 'GitHub' } : lookup(task.createdBy);
+  const isTracked = tracked.includes(`${projectId}/${taskId}`);
+
+  const toggleTrack = async () => {
+    try {
+      await setTracked(projectId, taskId, !isTracked);
+      toast.success(isTracked ? 'No longer tracked' : 'Tracked on your overview');
+    } catch (err) {
+      toast.error(err);
+    }
+  };
 
   const setStatus = async (status) => {
     try {
@@ -67,16 +78,38 @@ export default function TaskDetail() {
         title={task.title}
         subtitle={project.name}
         actions={
-          isManager && (
-            <button className="btn btn-soft" onClick={() => setEditing(true)}>
-              <Pencil size={15} /> <span className="hide-sm">Edit</span>
+          <>
+            <button
+              className={`btn ${isTracked ? 'btn-primary-soft' : 'btn-soft'}`}
+              onClick={toggleTrack}
+              aria-pressed={isTracked}
+              data-tip={isTracked ? 'Stop tracking this task' : 'Track this task on your overview'}
+            >
+              {isTracked ? <BookmarkCheck size={15} /> : <Bookmark size={15} />} <span className="hide-sm">{isTracked ? 'Tracked' : 'Track'}</span>
             </button>
-          )
+            {isManager && (
+              <button className="btn btn-soft" onClick={() => setEditing(true)}>
+                <Pencil size={15} /> <span className="hide-sm">Edit</span>
+              </button>
+            )}
+          </>
         }
       />
       <div className="detail-layout">
         <div className="detail-main scroll-area">
           <div className="detail-card">
+            {task.github && (
+              <a className="gh-banner" href={task.github.url} target="_blank" rel="noreferrer">
+                <GitHubIcon size={16} />
+                <span className="grow">
+                  From GitHub issue <strong>#{task.github.number}</strong> in {task.github.repo}
+                  <span className="muted small block">Completing this task closes the issue; closing the issue completes the task.</span>
+                </span>
+                <span className={`gh-state ${task.github.state}`}>{task.github.state === 'closed' ? 'Closed' : 'Open'}</span>
+                <ExternalLink size={14} className="muted" />
+              </a>
+            )}
+            {task.autoDone && task.status === 'done' && <p className="muted small">Completed automatically when a linked video was posted.</p>}
             <div className="field">
               <span className="label">Status</span>
               <Segmented value={task.status || 'todo'} onChange={setStatus} disabled={!canMove} options={Object.entries(TASK_STATUSES).map(([value, s]) => ({ value, label: s.label }))} />
@@ -120,7 +153,7 @@ export default function TaskDetail() {
                 <dd>
                   {formatRelative(task.createdAt)}
                   <span className="inline-user">
-                    <Avatar user={creator} size={18} /> {creator.displayName}
+                    {creator.id === 'github' ? <GitHubIcon size={16} /> : <Avatar user={creator} size={18} />} {creator.displayName}
                   </span>
                 </dd>
               </div>
@@ -131,7 +164,7 @@ export default function TaskDetail() {
               {task.description ? <p className="prewrap">{task.description}</p> : <p className="muted">No description.</p>}
             </div>
           </div>
-          {project.type === 'content' && <TaskVideos projectId={projectId} task={task} />}
+          {projectHas(project, 'library') && <TaskVideos projectId={projectId} task={task} />}
         </div>
         <SidePanel title="Discussion" icon={MessageSquareText} storageKey="discussion">
           <Chat path={['projects', projectId, 'tasks', taskId, 'comments']} placeholder="Add to the discussion…" emptyTitle="No comments yet" emptyText="Discuss this task with the team." />

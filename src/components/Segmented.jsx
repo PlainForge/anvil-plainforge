@@ -15,7 +15,7 @@ export default function Segmented({ options, value, onChange, disabled = false, 
             role="radio"
             aria-checked={active}
             className={`seg-option ${active ? 'active' : ''}`}
-            title={o.label}
+            data-tip={o.tip}
             onClick={() => !disabled && onChange(o.value)}
             disabled={disabled}
           >

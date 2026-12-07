@@ -9,7 +9,7 @@
         "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }]
       },
       {
-        "source": "**/*.@(html|webmanifest)",
+        "source": "**/*.@(html|webmanifest|json)",
         "headers": [{ "key": "Cache-Control", "value": "no-cache" }]
       }
     ]

@@ -1,10 +1,11 @@
-import { lazy, Suspense } from 'react';
-import { Navigate, Route, Routes, useLocation } from 'react-router';
+import { lazy, Suspense, useEffect } from 'react';
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { AnimatePresence, motion } from 'motion/react';
 import { useAuth } from './context/AuthContext';
 import { usePresence } from './hooks/usePresence';
 import Sidebar from './components/Sidebar';
-import Welcome from './views/Welcome';
+import Overview from './views/Overview';
+import { useMediaQuery } from './hooks/useMediaQuery';
 import ProjectView from './views/ProjectView';
 import ContentItemDetail from './views/ContentItemDetail';
 import TaskDetail from './views/TaskDetail';
@@ -16,11 +17,27 @@ import { CenterSpinner } from './components/EmptyState';
 const NotesView = lazy(() => import('./views/NotesView'));
 import { useKeyboardViewport } from './hooks/useKeyboardViewport';
 
+// The app opens on the overview. On phones "/" is the navigation screen, so only the first load goes there.
+let landed = false;
+
+function Home() {
+  const wide = useMediaQuery('(min-width: 769px)');
+  return wide ? <Navigate to="/overview" replace /> : null;
+}
+
 export default function Shell() {
   const location = useLocation();
   const { profile } = useAuth();
   usePresence(profile.id);
   useKeyboardViewport();
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    if (landed) return;
+    landed = true;
+    if (location.pathname === '/') navigate('/overview', { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const isHome = location.pathname === '/';
   // Project tabs (library ↔ chat) animate inside ProjectView, so they share one key here.
@@ -41,7 +58,8 @@ export default function Shell() {
             transition={{ duration: 0.2, ease: [0.2, 0.8, 0.2, 1] }}
           >
             <Routes location={location}>
-              <Route path="/" element={<Welcome />} />
+              <Route path="/" element={<Home />} />
+              <Route path="/overview" element={<Overview />} />
               <Route path="/projects/:projectId" element={<ProjectView />} />
               <Route path="/projects/:projectId/chat" element={<ProjectView tab="chat" />} />
               <Route path="/projects/:projectId/items/:itemId" element={<ContentItemDetail />} />

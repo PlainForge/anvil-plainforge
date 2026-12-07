@@ -2,13 +2,13 @@ import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { AnimatePresence, motion } from 'motion/react';
 import { collection, orderBy, query } from 'firebase/firestore';
-import { ArrowDownUp, CircleCheck, Clock, Film, Image as ImageIcon, Layers, Pencil, Play, Plus, X } from 'lucide-react';
+import { ArrowDownUp, CircleCheck, Clock, Film, FolderOpen, Image as ImageIcon, Layers, Pencil, Play, Plus, X } from 'lucide-react';
 import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { useData, useUserLookup } from '../context/DataContext';
 import { useQuerySnapshot } from '../hooks/useFirestore';
 import { PLATFORMS } from '../lib/constants';
-import { driveFileId, driveResourceKey, driveThumbnail } from '../lib/drive';
+import { driveFileId, driveFolderId, driveFolderUrl, driveResourceKey, driveThumbnail } from '../lib/drive';
 import { formatDate, formatRelative } from '../lib/time';
 import { mediaUrl, useMediaToken } from '../lib/media';
 import SearchInput from '../components/SearchInput';
@@ -87,6 +87,12 @@ export default function ContentLibrary({ project }) {
     <div className="library">
       <div className="toolbar">
         <SearchInput value={search} onChange={setSearch} placeholder="Search titles, notes, people…" />
+        {driveFolderId(project.driveFolder) && (
+          <a className="btn btn-soft" href={driveFolderUrl(driveFolderId(project.driveFolder))} target="_blank" rel="noreferrer" data-tip="Open the project's Drive folder to upload">
+            <FolderOpen size={16} />
+            <span className="hide-sm">Drive folder</span>
+          </a>
+        )}
         <button className="btn btn-primary" onClick={() => setEditing('new')}>
           <Plus size={16} />
           <span className="hide-sm">Add video</span>
@@ -216,7 +222,7 @@ export default function ContentLibrary({ project }) {
                       <div className="thumb-overlay">
                         <PlatformBadge platform={it.platform} />
                         {(it.version || 1) > 1 && (
-                          <span className="thumb-pill" title={`${it.version} versions`}>
+                          <span className="thumb-pill" data-tip={`${it.version} versions`}>
                             <Layers size={12} /> v{it.version}
                           </span>
                         )}
@@ -238,7 +244,7 @@ export default function ContentLibrary({ project }) {
                             setEditing(it);
                           }}
                           aria-label="Edit"
-                          title="Edit"
+                          data-tip="Edit"
                         >
                           <Pencil size={15} />
                         </button>
@@ -248,16 +254,16 @@ export default function ContentLibrary({ project }) {
                       <h3 className="media-title">{it.title}</h3>
                       <p className={`media-notes ${it.prompt ? '' : 'is-empty'}`}>{it.prompt || 'No notes'}</p>
                       <div className="media-foot">
-                        <span className="media-by" title={`${it.posted ? 'Posted' : 'Added'} by ${poster.displayName}`}>
+                        <span className="media-by" data-tip={`${it.posted ? 'Posted' : 'Added'} by ${poster.displayName}`}>
                           <Avatar user={poster} size={20} />
                           <span className="media-by-name">{poster.displayName}</span>
                         </span>
                         {it.posted ? (
-                          <span className="status-chip posted" title={it.postedDate ? `Posted ${formatDate(it.postedDate)}` : 'Posted'}>
+                          <span className="status-chip posted" data-tip={it.postedDate ? `Posted ${formatDate(it.postedDate)}` : 'Posted'}>
                             <CircleCheck size={13} /> {it.postedDate ? formatDate(it.postedDate) : 'Posted'}
                           </span>
                         ) : (
-                          <span className="status-chip" title={`Added ${formatRelative(it.createdAt)}`}>
+                          <span className="status-chip" data-tip={`Added ${formatRelative(it.createdAt)}`}>
                             <Clock size={13} /> Not posted
                           </span>
                         )}

@@ -1,10 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
 import { AnimatePresence, motion } from 'motion/react';
-import { collection, doc, orderBy, query, serverTimestamp, updateDoc } from 'firebase/firestore';
-import { CalendarDays, ChevronRight, Film, ListTodo, Plus, Rows3, SquareKanban, UserX, X } from 'lucide-react';
-import { db } from '../firebase';
+import { collection, deleteField, doc, orderBy, query, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore';
+import { CalendarDays, Check, CheckSquare, ChevronRight, Eraser, Film, ListTodo, Plus, Rows3, SquareKanban, Trash2, UserX, X } from 'lucide-react';
+import { callables, db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { useData, useUserLookup } from '../context/DataContext';
 import { useToast } from '../context/ToastContext';
@@ -17,10 +17,35 @@ import EmptyState, { CenterSpinner } from '../components/EmptyState';
 import Avatar, { AvatarStack } from '../components/Avatar';
 import Select, { ColorDot } from '../components/Select';
 import Segmented from '../components/Segmented';
+import { ConfirmModal } from '../components/Modal';
+import { GitHubIcon } from '../components/Icons';
 import TaskFormModal from './TaskFormModal';
+import ClearTasksModal from './ClearTasksModal';
 
+/** Fields for moving a task. Moving it by hand forgets that posting a video completed it. */
 export function statusUpdate(status) {
-  return { status, updatedAt: serverTimestamp(), completedAt: status === 'done' ? serverTimestamp() : null };
+  return { status, updatedAt: serverTimestamp(), completedAt: status === 'done' ? serverTimestamp() : null, autoDone: deleteField() };
+}
+
+/** Marks tasks that come from a GitHub issue; links to the issue unless `link` is false. */
+export function GitHubChip({ task, link = true }) {
+  const gh = task.github;
+  if (!gh) return null;
+  const label = `GitHub issue #${gh.number}${gh.state === 'closed' ? ' (closed)' : ''}`;
+  const body = (
+    <>
+      <GitHubIcon size={11} /> #{gh.number}
+    </>
+  );
+  return link ? (
+    <a className="gh-chip" href={gh.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} data-no-drag data-tip={`Open ${label} on GitHub`}>
+      {body}
+    </a>
+  ) : (
+    <span className="gh-chip" data-tip={label}>
+      {body}
+    </span>
+  );
 }
 
 export const priorityOptions = Object.entries(PRIORITIES)
@@ -72,16 +97,24 @@ function useStoredView() {
   return [view, set];
 }
 
-function TaskCardBody({ task, lookup }) {
+function SelectBox({ on }) {
+  return <span className={`pick-check task-check ${on ? 'on' : ''}`}>{on && <Check size={13} strokeWidth={3} />}</span>;
+}
+
+function TaskCardBody({ task, lookup, selecting, picked }) {
   return (
     <>
-      <div className="task-title">{task.title}</div>
+      <div className="task-title">
+        {selecting && <SelectBox on={picked} />}
+        {task.title}
+      </div>
       {task.description && <p className="task-desc">{task.description}</p>}
       <div className="task-foot">
         <PriorityChip priority={task.priority} />
+        <GitHubChip task={task} />
         <DueChip due={task.dueDate} done={task.status === 'done'} />
         {task.items?.length > 0 && (
-          <span className="due" title={`${task.items.length} linked ${task.items.length === 1 ? 'video' : 'videos'}`}>
+          <span className="due" data-tip={`${task.items.length} linked ${task.items.length === 1 ? 'video' : 'videos'}`}>
             <Film size={12} /> {task.items.length}
           </span>
         )}
@@ -93,7 +126,7 @@ function TaskCardBody({ task, lookup }) {
 }
 
 /** Kanban: one column per status; drag a card to another column to change its status. */
-function BoardView({ columns, dnd, canMove, open, lookup }) {
+function BoardView({ columns, dnd, canMove, open, lookup, selecting, picked }) {
   return (
     <div className="board" data-drag-scroll>
       {Object.entries(TASK_STATUSES).map(([key, s]) => (
@@ -110,7 +143,7 @@ function BoardView({ columns, dnd, canMove, open, lookup }) {
                   key={t.id}
                   layout
                   layoutId={`task-${t.id}`}
-                  className={`task-card ${canMove(t) ? 'movable' : ''} ${dnd.drag?.task.id === t.id ? 'dragging' : ''}`}
+                  className={`task-card ${canMove(t) && !selecting ? 'movable' : ''} ${dnd.drag?.task.id === t.id ? 'dragging' : ''} ${picked.has(t.id) ? 'picked' : ''}`}
                   initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, scale: 0.97 }}
@@ -120,7 +153,7 @@ function BoardView({ columns, dnd, canMove, open, lookup }) {
                   tabIndex={0}
                   onKeyDown={(e) => e.key === 'Enter' && open(t)}
                 >
-                  <TaskCardBody task={t} lookup={lookup} />
+                  <TaskCardBody task={t} lookup={lookup} selecting={selecting} picked={picked.has(t.id)} />
                 </motion.article>
               ))}
             </AnimatePresence>
@@ -133,7 +166,7 @@ function BoardView({ columns, dnd, canMove, open, lookup }) {
 }
 
 /** Rows grouped by status. Rows can be dragged between groups, or moved with the status menu. */
-function ListView({ columns, dnd, canMove, open, lookup, moveTo }) {
+function ListView({ columns, dnd, canMove, open, lookup, moveTo, selecting, picked }) {
   const [collapsed, setCollapsed] = useState({});
   return (
     <div className="task-list" data-drag-scroll>
@@ -155,7 +188,7 @@ function ListView({ columns, dnd, canMove, open, lookup, moveTo }) {
                       key={t.id}
                       layout
                       layoutId={`row-${t.id}`}
-                      className={`task-row ${canMove(t) ? 'movable' : ''} ${dnd.drag?.task.id === t.id ? 'dragging' : ''}`}
+                      className={`task-row ${canMove(t) && !selecting ? 'movable' : ''} ${dnd.drag?.task.id === t.id ? 'dragging' : ''} ${picked.has(t.id) ? 'picked' : ''}`}
                       initial={{ opacity: 0 }}
                       animate={{ opacity: 1 }}
                       exit={{ opacity: 0 }}
@@ -167,15 +200,19 @@ function ListView({ columns, dnd, canMove, open, lookup, moveTo }) {
                       onKeyDown={(e) => e.key === 'Enter' && e.target === e.currentTarget && open(t)}
                     >
                       <div className="task-row-main">
-                        <div className="task-title">{t.title}</div>
+                        <div className="task-title">
+                          {selecting && <SelectBox on={picked.has(t.id)} />}
+                          {t.title}
+                        </div>
                         {t.description && <p className="task-row-desc">{t.description}</p>}
                       </div>
                       <div className="task-row-meta">
                         <PriorityChip priority={t.priority} />
+                        <GitHubChip task={t} />
                         <DueChip due={t.dueDate} done={t.status === 'done'} />
                         <span className="task-row-people">{t.assignees?.length > 0 && <AvatarStack users={t.assignees.map(lookup)} max={3} size={22} />}</span>
                         <span className="task-row-status" data-no-drag onClick={(e) => e.stopPropagation()}>
-                          {canMove(t) ? (
+                          {canMove(t) && !selecting ? (
                             <Select variant="chip" align="end" ariaLabel="Status" value={t.status || 'todo'} onChange={(v) => moveTo(t, v)} options={statusOptions} />
                           ) : (
                             <span className="status-pill">
@@ -211,6 +248,11 @@ export default function TaskBoard({ project }) {
   const [filters, setFilters] = useState({ assignee: 'all', priority: 'all' });
   const [creating, setCreating] = useState(false);
   const [view, setView] = useStoredView();
+  const [selecting, setSelecting] = useState(false);
+  const [picked, setPicked] = useState(() => new Set());
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [clearing, setClearing] = useState(false);
 
   // Everyone who can be filtered on: project members plus anyone already assigned (e.g. co-owners).
   const assigneeUsers = useMemo(() => {
@@ -251,15 +293,81 @@ export default function TaskBoard({ project }) {
     }
   };
 
-  const dnd = useCardDrag({ canDrag: canMove, onDrop: moveTo });
-  const open = (t) => navigate(`/projects/${project.id}/tasks/${t.id}`);
-  const viewProps = { columns, dnd, canMove, open, lookup, moveTo };
+  const dnd = useCardDrag({ canDrag: (t) => !selecting && canMove(t), onDrop: moveTo });
+
+  // Selection: tap tasks to pick them, then move or delete them together from the bar below.
+  const visibleTasks = useMemo(() => Object.values(columns).flat(), [columns]);
+  const pickedTasks = tasks.filter((t) => picked.has(t.id));
+  const movable = pickedTasks.filter(canMove);
+  const togglePick = (t) =>
+    setPicked((s) => {
+      const next = new Set(s);
+      if (next.has(t.id)) next.delete(t.id);
+      else next.add(t.id);
+      return next;
+    });
+  const stopSelecting = () => {
+    setSelecting(false);
+    setPicked(new Set());
+  };
+  // Tasks deleted elsewhere drop out of the selection.
+  useEffect(() => {
+    setPicked((s) => {
+      const ids = new Set(tasks.map((t) => t.id));
+      const next = new Set([...s].filter((id) => ids.has(id)));
+      return next.size === s.size ? s : next;
+    });
+  }, [tasks]);
+
+  const moveSelected = async (status) => {
+    const targets = movable.filter((t) => (t.status || 'todo') !== status);
+    const skipped = pickedTasks.length - movable.length;
+    try {
+      for (let i = 0; i < targets.length; i += 400) {
+        const batch = writeBatch(db);
+        targets.slice(i, i + 400).forEach((t) => batch.update(doc(db, 'projects', project.id, 'tasks', t.id), statusUpdate(status)));
+        await batch.commit();
+      }
+      toast.success(`Moved ${targets.length} ${targets.length === 1 ? 'task' : 'tasks'} to ${TASK_STATUSES[status].label}${skipped ? ` · ${skipped} not yours to move` : ''}`);
+      stopSelecting();
+    } catch (err) {
+      toast.error(err);
+    }
+  };
+
+  const deleteSelected = async () => {
+    setBusy(true);
+    try {
+      const { data } = await callables.clearTasks({ projectId: project.id, taskIds: [...picked] });
+      toast.success(`Deleted ${data.deleted} ${data.deleted === 1 ? 'task' : 'tasks'}`);
+      setConfirmDelete(false);
+      stopSelecting();
+    } catch (err) {
+      toast.error(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const open = (t) => (selecting ? togglePick(t) : navigate(`/projects/${project.id}/tasks/${t.id}`));
+  const viewProps = { columns, dnd, canMove, open, lookup, moveTo, selecting, picked };
 
   return (
     <div className="board-wrap">
       <div className="toolbar">
         <SearchInput value={search} onChange={setSearch} placeholder="Search tasks…" />
         <Segmented options={VIEW_OPTIONS} value={view} onChange={setView} size="sm" />
+        {tasks.length > 0 && (
+          <button className={`btn ${selecting ? 'btn-primary-soft' : 'btn-soft'}`} onClick={() => (selecting ? stopSelecting() : setSelecting(true))} aria-pressed={selecting} data-tip={selecting ? 'Stop selecting' : 'Select tasks to move or delete'}>
+            <CheckSquare size={16} />
+            <span className="hide-sm">{selecting ? 'Done' : 'Select'}</span>
+          </button>
+        )}
+        {isManager && tasks.length > 0 && (
+          <button className="btn btn-soft" onClick={() => setClearing(true)} data-tip="Clear tasks" aria-label="Clear tasks">
+            <Eraser size={16} />
+          </button>
+        )}
         {isManager && (
           <button className="btn btn-primary" onClick={() => setCreating(true)}>
             <Plus size={16} />
@@ -336,12 +444,62 @@ export default function TaskBoard({ project }) {
       {dnd.drag &&
         createPortal(
           <div className="task-card drag-ghost" style={{ width: dnd.drag.width, transform: `translate(${dnd.drag.x - dnd.drag.offX}px, ${dnd.drag.y - dnd.drag.offY}px) rotate(2deg)` }}>
-            <TaskCardBody task={dnd.drag.task} lookup={lookup} />
+            <TaskCardBody task={dnd.drag.task} lookup={lookup} selecting={false} picked={false} />
           </div>,
           document.body,
         )}
 
+      <AnimatePresence>
+        {selecting && (
+          <motion.div
+            className="select-bar"
+            role="toolbar"
+            aria-label="Selected tasks"
+            initial={{ opacity: 0, y: 24 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 24 }}
+            transition={{ type: 'spring', stiffness: 500, damping: 40 }}
+          >
+            <span className="select-count">
+              <strong>{picked.size}</strong> selected
+            </span>
+            <button
+              type="button"
+              className="btn btn-ghost sm"
+              onClick={() => setPicked((s) => (visibleTasks.every((t) => s.has(t.id)) ? new Set() : new Set(visibleTasks.map((t) => t.id))))}
+            >
+              {visibleTasks.length && visibleTasks.every((t) => picked.has(t.id)) ? 'Select none' : 'Select all'}
+            </button>
+            <span className="grow" />
+            {picked.size > 0 && movable.length > 0 && (
+              <Select variant="chip" label="Move to" defaultValue="__" value="__" align="end" ariaLabel="Move selected tasks to" onChange={moveSelected} options={statusOptions} />
+            )}
+            {picked.size > 0 && isManager && (
+              <button type="button" className="btn btn-danger-ghost sm" onClick={() => setConfirmDelete(true)}>
+                <Trash2 size={14} /> Delete
+              </button>
+            )}
+            <button type="button" className="btn-icon sm" onClick={stopSelecting} aria-label="Cancel selection" data-tip="Cancel">
+              <X size={16} />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <ConfirmModal
+        open={confirmDelete}
+        onClose={() => setConfirmDelete(false)}
+        onConfirm={deleteSelected}
+        busy={busy}
+        danger
+        title={`Delete ${picked.size} ${picked.size === 1 ? 'task' : 'tasks'}?`}
+        confirmLabel="Delete"
+      >
+        The selected tasks and their discussions are deleted permanently.
+      </ConfirmModal>
+
       {isManager && <TaskFormModal open={creating} onClose={() => setCreating(false)} project={project} />}
+      {isManager && <ClearTasksModal open={clearing} onClose={() => setClearing(false)} project={project} tasks={tasks} />}
     </div>
   );
 }

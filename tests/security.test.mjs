@@ -21,6 +21,7 @@ import {
   terminate,
   updateDoc,
   writeBatch,
+  deleteField,
 } from 'firebase/firestore';
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from 'firebase/functions';
 
@@ -54,6 +55,17 @@ async function as(uid) {
 }
 
 const allowed = (p) => assert.doesNotReject(p);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Waits for a Cloud Function trigger to have written what `check` looks for. */
+async function eventually(check, timeoutMs = 15000) {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() > end) throw new Error('Timed out waiting for a trigger');
+    await sleep(250);
+  }
+}
 const denied = (p) => assert.rejects(p);
 
 // Seeded users: u-owner (owner), u-co (co-owner), u-jo / u-mi / u-ty (contributors).
@@ -200,6 +212,81 @@ describe('leave requests', () => {
   test('owners can read leave requests', () => allowed(getDocs(collection(ow.db, 'leaveRequests'))));
 });
 
+describe('custom projects', () => {
+  test('managers create custom projects with chosen sections', () =>
+    allowed(addDoc(collection(co.db, 'projects'), { type: 'custom', name: 'Custom', members: [], features: { tasks: true, library: false, chat: true }, createdBy: 'u-co', createdAt: serverTimestamp() })));
+  test('sections must be known ones', () =>
+    denied(addDoc(collection(co.db, 'projects'), { type: 'custom', name: 'Bad', members: [], features: { admin: true }, createdBy: 'u-co' })));
+  test('unknown project types are refused', () => denied(addDoc(collection(co.db, 'projects'), { type: 'secret', name: 'x', members: [], createdBy: 'u-co' })));
+});
+
+describe('task fields written by the server', () => {
+  test('nobody can attach a fake GitHub issue to a task', async () => {
+    await denied(addDoc(collection(co.db, 'projects/p-obby/tasks'), { title: 'x', status: 'todo', assignees: [], createdBy: 'u-co', github: { number: 1 } }));
+    await denied(updateDoc(doc(co.db, 'projects/p-obby/tasks/t-3'), { github: { number: 1, repo: 'a/b' } }));
+  });
+  test('clients cannot set autoDone, only clear it', async () => {
+    await denied(updateDoc(doc(co.db, 'projects/p-obby/tasks/t-3'), { autoDone: { from: 'todo', itemId: 'x' } }));
+    await allowed(updateDoc(doc(jo.db, 'projects/p-obby/tasks/t-0'), { status: 'inprogress', updatedAt: serverTimestamp(), completedAt: null, autoDone: deleteField() }));
+  });
+});
+
+describe('mentions, direct messages and notifications', () => {
+  test('messages may carry a list of mentioned users', () =>
+    allowed(addDoc(collection(jo.db, 'projects/p-obby/messages'), { text: '@Tyler Okafor hi', authorId: 'u-jo', createdAt: serverTimestamp(), mentions: ['u-ty'] })));
+  test('only the two people in a conversation can read and write it', async () => {
+    await allowed(addDoc(collection(jo.db, 'dms/u-jo_u-mi/messages'), { text: 'hey', authorId: 'u-jo', createdAt: serverTimestamp() }));
+    await allowed(getDocs(collection(mi.db, 'dms/u-jo_u-mi/messages')));
+    await denied(getDocs(collection(ty.db, 'dms/u-jo_u-mi/messages')));
+    await denied(addDoc(collection(ty.db, 'dms/u-jo_u-mi/messages'), { text: 'x', authorId: 'u-ty', createdAt: serverTimestamp() }));
+  });
+  test('a mention notifies the tagged person, who alone can read it', async () => {
+    await addDoc(collection(co.db, 'projects/p-obby/tasks/t-0/comments'), { text: '@Jordan Blake please check', authorId: 'u-co', createdAt: serverTimestamp(), mentions: ['u-jo'] });
+    const n = await eventually(async () => (await adminDb.collection('notifications/u-jo/items').where('type', '==', 'mention').get()).docs[0]);
+    assert.equal(n.data().actorId, 'u-co');
+    assert.equal(n.data().link, '/projects/p-obby/tasks/t-0');
+    await allowed(getDocs(collection(jo.db, 'notifications/u-jo/items')));
+    await denied(getDocs(collection(mi.db, 'notifications/u-jo/items')));
+    await allowed(updateDoc(doc(jo.db, `notifications/u-jo/items/${n.id}`), { read: true }));
+    await denied(updateDoc(doc(jo.db, `notifications/u-jo/items/${n.id}`), { text: 'forged' }));
+    await denied(setDoc(doc(jo.db, 'notifications/u-mi/items/fake'), { type: 'mention', read: false }));
+  });
+  test('mentioning someone outside the project does not notify them', async () => {
+    await addDoc(collection(jo.db, 'projects/p-shorts/messages'), { text: '@Tyler Okafor', authorId: 'u-jo', createdAt: serverTimestamp(), mentions: ['u-ty'] });
+    await sleep(2500);
+    const snap = await adminDb.collection('notifications/u-ty/items').get();
+    assert.ok(snap.docs.every((d) => d.data().link !== '/projects/p-shorts/chat'));
+  });
+  test('a direct message notifies the other person', async () => {
+    await addDoc(collection(mi.db, 'dms/u-co_u-mi/messages'), { text: 'quick question', authorId: 'u-mi', createdAt: serverTimestamp() });
+    const n = await eventually(async () => (await adminDb.doc('notifications/u-co/items/dm_u-co_u-mi').get()).data());
+    assert.equal(n.type, 'dm');
+    assert.equal(n.actorId, 'u-mi');
+  });
+  test('tracked tasks are private to their owner', async () => {
+    await allowed(setDoc(doc(jo.db, 'userState/u-jo'), { tracked: ['p-obby/t-0'], updatedAt: serverTimestamp() }));
+    await denied(getDoc(doc(mi.db, 'userState/u-jo')));
+    await denied(setDoc(doc(mi.db, 'userState/u-jo'), { tracked: [] }));
+  });
+});
+
+describe('posting a video completes its tasks', () => {
+  test('posting moves linked tasks to Completed; unposting puts them back', async () => {
+    await allowed(updateDoc(doc(jo.db, 'projects/p-shorts/items/i-2'), { title: 'Underwater kingdom', driveLink: 'https://drive.google.com/file/d/1FAKEfileid2abcdefghijk/view', posted: true, postedBy: 'u-jo', updatedAt: serverTimestamp() }));
+    const done = await eventually(async () => {
+      const t = (await adminDb.doc('projects/p-shorts/tasks/t-edit').get()).data();
+      return t.status === 'done' && t;
+    });
+    assert.deepEqual(done.autoDone, { from: 'inprogress', itemId: 'i-2' });
+    await allowed(updateDoc(doc(jo.db, 'projects/p-shorts/items/i-2'), { title: 'Underwater kingdom', driveLink: 'https://drive.google.com/file/d/1FAKEfileid2abcdefghijk/view', posted: false, postedBy: null, updatedAt: serverTimestamp() }));
+    const back = await eventually(async () => {
+      const t = (await adminDb.doc('projects/p-shorts/tasks/t-edit').get()).data();
+      return t.status === 'inprogress' && t;
+    });
+    assert.equal(back.autoDone, undefined);
+  });
+});
+
 describe('cloud functions', () => {
   test('contributors cannot remove users or delete projects', async () => {
     await denied(jo.call('removeUser', { uid: 'u-mi' }));
@@ -221,6 +308,19 @@ describe('cloud functions', () => {
     assert.equal((await fetch(url)).status, 403);
     const forged = Buffer.from(JSON.stringify({ f: 'anyFileId123', exp: 9999999999 })).toString('base64url');
     assert.equal((await fetch(`${url}?t=${forged}.c2lnbmF0dXJl`)).status, 403);
+  });
+  test('only managers can clear tasks, and only in projects they can open', async () => {
+    await denied(jo.call('clearTasks', { projectId: 'p-shorts', taskIds: ['t-thumb'] }));
+    await allowed(co.call('clearTasks', { projectId: 'p-shorts', taskIds: ['t-thumb'] }));
+    assert.equal((await adminDb.doc('projects/p-shorts/tasks/t-thumb').get()).exists, false);
+  });
+  test('Drive folders are only listed for people in the project', async () => {
+    await assert.rejects(ty.call('listDriveFolder', { projectId: 'p-shorts' }), (e) => /permission-denied/.test(e.code));
+    await assert.rejects(jo.call('listDriveFolder', { projectId: 'p-shorts' }), (e) => /failed-precondition/.test(e.code)); // no folder linked
+  });
+  test('the GitHub webhook rejects unsigned requests', async () => {
+    const res = await fetch(`http://127.0.0.1:5001/${PROJECT}/${REGION}/githubWebhook`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-github-event': 'issues' }, body: '{}' });
+    assert.ok([401, 503].includes(res.status), `status ${res.status}`);
   });
   test('owners can approve a leave request, which removes access', async () => {
     await allowed(ow.call('resolveLeaveRequest', { uid: 'u-ty', approve: true }));

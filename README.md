@@ -2,8 +2,12 @@
 
 Project hub for the organization. Built with React (Vite) and Firebase. Sign-in is GitHub only, and only members of the GitHub organization can get in.
 
-- **Projects:** Content (a library of AI videos and images), Roblox game, Web application (each with a task board)
+- **Projects:** Content (a library of AI videos and images), Roblox game, Web application (each with a task board), and Custom projects that switch their library, task board and group chat on or off
 - **Per project:** a group chat. Every video, image and task has its own discussion thread.
+- **Overview** (the landing page): a calendar of every task with a due date, tracked tasks, notifications, and who's online
+- **Mentions and direct messages:** tag people with `@name` in any chat; message anyone from their profile. Both show up as notifications.
+- **Task board:** select tasks to move or delete them together. Owners and co-owners can clear tasks in bulk (by column, by age, or all).
+- **Automation:** marking a video or image as posted completes the tasks that link it (and un-posting puts them back). A linked GitHub repository's issues become tasks and stay in sync.
 - **Roles:** Owner, Co-Owner, Contributor
 - **Members list:** shows who is online
 - **Appearance:** light, dark, or device theme
@@ -159,6 +163,33 @@ Configuration used by CI lives in the repo and holds no secrets:
 
 The deploy runs without `--force`. If a change removes a Cloud Function, the deploy stops instead of deleting it in production. Run `firebase deploy --only functions --force` yourself once you have confirmed the removal.
 
+## GitHub issue sync
+
+A project with a linked repository gets a task for every issue. Closing the issue completes the task; completing the task closes the issue. Reopening either reopens the other. Moving a task between To do and In progress doesn't change GitHub. Issue assignees whose GitHub login matches a member are assigned to the task.
+
+It uses the same GitHub App as the repository dropdown, with two more settings. In *Organization settings → Developer settings → GitHub Apps → your app*:
+
+1. **Permissions → Repository permissions → Issues:** Read and write. Then accept the new permission under *Organization settings → GitHub Apps → Configure*.
+2. **Webhook:** check *Active*.
+   - Webhook URL: `https://us-central1-anvil-plainforge.cloudfunctions.net/githubWebhook`
+   - Webhook secret: a long random string (for example from `openssl rand -hex 32`).
+3. **Subscribe to events:** check **Issues**.
+4. Store the same secret for the functions **before the next deploy**. The deploy fails while it's missing.
+
+   ```bash
+   npx firebase functions:secrets:set GITHUB_WEBHOOK_SECRET
+   ```
+
+When a repository is linked to a project, its open issues are imported once. *Project settings → Import open issues* does that again on demand.
+
+## Google Drive folder (content library)
+
+In a content project (or a custom project with a library), *Project settings → Google Drive folder* takes a link to a shared folder. "Add video" and "Add version" then have **Choose from folder**: a browser of that folder and its subfolders inside the app. **Upload in Drive** opens the folder to upload, and the list refreshes when you come back. The folder must be shared with the functions' service account as Viewer, as for in-app playback (see below).
+
+## Always on the latest version
+
+Every build writes `/version.json`. When the app is opened or comes back to the foreground (iOS home-screen apps resume from memory instead of reloading), it checks that file and reloads if a newer build has been deployed.
+
 ## Installing on a phone
 
 - **iOS:** open the site in Safari, then *Share → Add to Home Screen*. It runs full-screen. Sign-in uses a redirect in this mode, which is why the auth domain must be the domain the app is served from.
@@ -185,7 +216,8 @@ If a file can't be streamed, desktop falls back to Drive's embedded player and p
 ## Project layout
 
 ```text
-functions/index.js          Cloud Functions: verifyMembership, removeUser, resolveLeaveRequest, deleteProject, listOrgRepos
+functions/index.js          Cloud Functions: membership, users, projects, repositories, media, Drive folders,
+                            GitHub issue sync, clearing tasks, notifications (mentions and direct messages)
 firestore.rules             Role-based security rules
 scripts/seed-emulator.mjs   Sample data for the emulators
 src/context/                Auth, data (users/projects/presence), theme, toasts

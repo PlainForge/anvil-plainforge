@@ -122,11 +122,11 @@ export default function ContentItemDetail() {
         subtitle={project.name}
         actions={
           <>
-            <button className="btn btn-soft" onClick={() => setAddingVersion(true)} title="Add a new version">
+            <button className="btn btn-soft" onClick={() => setAddingVersion(true)} data-tip="Add a new version">
               <Layers size={15} /> <span className="hide-sm">Add version</span>
             </button>
             {canEdit && (
-              <button className="btn btn-soft" onClick={() => setEditing(true)} title="Edit">
+              <button className="btn btn-soft" onClick={() => setEditing(true)} data-tip="Edit">
                 <Pencil size={15} /> <span className="hide-sm">Edit</span>
               </button>
             )}
@@ -248,7 +248,7 @@ export default function ContentItemDetail() {
                       </span>
                     </button>
                     {!v.latest && canEdit && (
-                      <button className="btn-icon sm version-delete" onClick={() => setRemovingVersion(v)} aria-label={`Delete version ${v.number}`} title="Delete this version">
+                      <button className="btn-icon sm version-delete" onClick={() => setRemovingVersion(v)} aria-label={`Delete version ${v.number}`} data-tip="Delete this version">
                         <Trash2 size={15} />
                       </button>
                     )}

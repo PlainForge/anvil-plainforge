@@ -121,7 +121,7 @@ export default function TaskVideos({ projectId, task }) {
                   <KindLabel item={i} />
                 </span>
               </Link>
-              <button className="btn-icon sm linked-remove" onClick={() => toggle(i.id, false)} aria-label={`Unlink ${i.title}`} title="Unlink">
+              <button className="btn-icon sm linked-remove" onClick={() => toggle(i.id, false)} aria-label={`Unlink ${i.title}`} data-tip="Unlink">
                 <X size={15} />
               </button>
             </div>

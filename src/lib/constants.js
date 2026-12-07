@@ -1,4 +1,4 @@
-import { Film, Gamepad2, Globe } from 'lucide-react';
+import { Film, Gamepad2, Globe, Shapes } from 'lucide-react';
 
 export const PROJECT_TYPES = {
   content: {
@@ -22,7 +22,35 @@ export const PROJECT_TYPES = {
     linkPlaceholder: 'https://…',
     openLabel: 'Open site',
   },
+  custom: {
+    label: 'Custom',
+    icon: Shapes,
+    blurb: 'Anything else. Choose its sections: library, task board and group chat.',
+    linkLabel: 'Site link',
+    linkPlaceholder: 'https://…',
+    openLabel: 'Open site',
+  },
 };
+
+/** Sections a custom project can switch on or off. */
+export const PROJECT_FEATURES = {
+  tasks: { label: 'Task board', blurb: 'To do, In progress and Completed columns.' },
+  library: { label: 'Library', blurb: 'Videos and images from Google Drive.' },
+  chat: { label: 'Group chat', blurb: 'A chat for everyone in the project.' },
+};
+
+/** Whether a project has a section. Custom projects choose theirs; the other types always have their own. */
+export function projectHas(project, feature) {
+  if (!project) return false;
+  if (project.type === 'custom') return project.features?.[feature] === true;
+  if (feature === 'library') return project.type === 'content';
+  return feature === 'tasks' || feature === 'chat';
+}
+
+/** Projects that can link a repository and a site link. */
+export const hasRepo = (type) => type !== 'content';
+/** Projects that can link a Google Drive folder for their library. */
+export const canLinkDrive = (type, features) => type === 'content' || (type === 'custom' && features?.library === true);
 
 export const PLATFORMS = {
   youtube: { label: 'YouTube', color: '#ef4444' },

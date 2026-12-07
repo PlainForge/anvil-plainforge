@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { addDoc, collection, deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
+import { addDoc, collection, deleteDoc, deleteField, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { Trash2 } from 'lucide-react';
 import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
@@ -24,7 +24,7 @@ export default function TaskFormModal({ open, onClose, project, task, onDeleted 
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   useEffect(() => {
-    if (open) setForm(task ? { ...empty, ...task, dueDate: task.dueDate || '' } : empty);
+    if (open) setForm(task ? { ...empty, title: task.title, description: task.description || '', status: task.status || 'todo', priority: task.priority || 'medium', assignees: task.assignees || [], dueDate: task.dueDate || '' } : empty);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -51,7 +51,10 @@ export default function TaskFormModal({ open, onClose, project, task, onDeleted 
         updatedAt: serverTimestamp(),
       };
       if (task) {
-        if (task.status !== form.status) data.completedAt = form.status === 'done' ? serverTimestamp() : null;
+        if (task.status !== form.status) {
+          data.completedAt = form.status === 'done' ? serverTimestamp() : null;
+          data.autoDone = deleteField();
+        }
         await updateDoc(doc(db, 'projects', project.id, 'tasks', task.id), data);
         toast.success('Task updated');
       } else {

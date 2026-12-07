@@ -83,7 +83,7 @@ function ToolButton({ active, disabled, label, shortcut, onClick, children }) {
       disabled={disabled}
       aria-pressed={active}
       aria-label={label}
-      title={shortcut ? `${label} (${shortcut})` : label}
+      data-tip={shortcut ? `${label} (${shortcut})` : label}
       aria-keyshortcuts={shortcut}
     >
       {children}
@@ -137,7 +137,7 @@ function ToolMenu({ label, button, children, className = '', active = false, onO
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={label}
-        title={label}
+        data-tip={label}
       >
         {button}
         <ChevronDown size={13} className="tool-caret" />
@@ -170,7 +170,7 @@ function SwatchMenu({ title, current, colors, noneLabel, noneClass, onPick, clos
             close();
           }}
           aria-label={noneLabel}
-          title={noneLabel}
+          data-tip={noneLabel}
         >
           A
         </button>
@@ -185,7 +185,7 @@ function SwatchMenu({ title, current, colors, noneLabel, noneClass, onPick, clos
               close();
             }}
             aria-label={c.label}
-            title={c.label}
+            data-tip={c.label}
           >
             {current === c.value && <Check size={14} strokeWidth={3} />}
           </button>

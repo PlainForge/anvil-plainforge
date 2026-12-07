@@ -317,7 +317,7 @@ function NoteEditor({ note }) {
   return (
     <div className="note-editor">
       <div className="note-head">
-        <button className="btn-icon back-btn mobile-only" onClick={() => navigate('/notes')} aria-label="Back to notes" title="Back to notes">
+        <button className="btn-icon back-btn mobile-only" onClick={() => navigate('/notes')} aria-label="Back to notes" data-tip="Back to notes">
           <ChevronLeft size={20} />
         </button>
         <div className="note-byline">
@@ -331,7 +331,7 @@ function NoteEditor({ note }) {
         </div>
         {isOwner && <span className={`save-state ${status}`}>{statusText}</span>}
         {(isOwner || isManager) && (
-          <button className="btn-icon" onClick={() => setConfirmDelete(true)} aria-label="Delete note" title="Delete note">
+          <button className="btn-icon" onClick={() => setConfirmDelete(true)} aria-label="Delete note" data-tip="Delete note">
             <Trash2 size={17} />
           </button>
         )}

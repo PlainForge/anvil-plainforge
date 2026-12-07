@@ -1,7 +1,7 @@
-import { useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
+import { useEffect, useState } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { arrayRemove, arrayUnion, doc, updateDoc } from 'firebase/firestore';
-import { Settings, UserMinus, UserX } from 'lucide-react';
+import { MessageCircle, Settings, UserMinus, UserX } from 'lucide-react';
 import { callables, db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
@@ -16,6 +16,8 @@ import RoleBadge from '../components/RoleBadge';
 import Segmented from '../components/Segmented';
 import { ConfirmModal } from '../components/Modal';
 import { GitHubIcon } from '../components/Icons';
+import Chat from '../components/Chat';
+import SidePanel from '../components/SidePanel';
 
 export function ProjectList({ projects, emptyText, canOpen }) {
   if (!projects.length) return <p className="muted">{emptyText}</p>;
@@ -50,11 +52,20 @@ export default function UserView() {
   const { userId } = useParams();
   const navigate = useNavigate();
   const { profile } = useAuth();
-  const { usersById, projects, canAccessProject, loading } = useData();
+  const { usersById, projects, canAccessProject, loading, notifications, markRead } = useData();
   const toast = useToast();
+  const [params] = useSearchParams();
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [busy, setBusy] = useState(false);
   const target = usersById[userId];
+  // Direct messages: one conversation per pair of users, id = both uids sorted and joined by "_".
+  const dmId = [profile.id, userId].sort().join('_');
+  const dmNotice = notifications.find((n) => n.id === `dm_${dmId}`);
+
+  // Opening the conversation counts as reading its "new message" notification.
+  useEffect(() => {
+    if (dmNotice && !dmNotice.read) markRead(dmNotice);
+  }, [dmNotice, markRead]);
 
   if (loading) return <CenterSpinner />;
   if (!target || target.removed)
@@ -114,6 +125,18 @@ export default function UserView() {
           )
         }
       />
+      <div className="split">
+        {!isSelf && (
+          <SidePanel title={`Message ${target.displayName.split(' ')[0]}`} icon={MessageCircle} storageKey="direct-messages" side="left" openInitially={params.get('chat') === '1'}>
+            <Chat
+              path={['dms', dmId, 'messages']}
+              placeholder={`Message ${target.displayName}`}
+              emptyTitle="Direct messages"
+              emptyText={`Only you and ${target.displayName.split(' ')[0]} can see these messages.`}
+              canModerate={false}
+            />
+          </SidePanel>
+        )}
       <div className="scroll-area">
         <div className="page">
           <section className="profile-hero">
@@ -197,6 +220,7 @@ export default function UserView() {
             </section>
           )}
         </div>
+      </div>
       </div>
       <ConfirmModal open={confirmRemove} onClose={() => setConfirmRemove(false)} onConfirm={remove} busy={busy} danger title={`Remove ${target.displayName}?`} confirmLabel="Remove user">
         They will be signed out and lose access to every project. Their messages and items stay. An owner can restore them later from the Firebase console.

@@ -5,11 +5,11 @@ function initials(name = '?') {
   return ((parts[0]?.[0] || '?') + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase();
 }
 
-export default function Avatar({ user, size = 32, status = false, className = '' }) {
+export default function Avatar({ user, size = 32, status = false, className = '', tip = true }) {
   const [failed, setFailed] = useState(false);
   const name = user?.displayName || user?.githubLogin || '?';
   return (
-    <span className={`avatar ${className}`} style={{ width: size, height: size, fontSize: Math.max(10, size * 0.38) }} title={name}>
+    <span className={`avatar ${className}`} style={{ width: size, height: size, fontSize: Math.max(10, size * 0.38) }} data-tip={tip ? name : undefined}>
       {user?.photoURL && !failed ? (
         <img src={user.photoURL} alt="" loading="lazy" onError={() => setFailed(true)} />
       ) : (

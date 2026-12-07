@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { NavLink } from 'react-router';
+import { NavLink, useLocation } from 'react-router';
 import { motion } from 'motion/react';
-import { FolderPlus, NotebookPen, PanelLeftClose, PanelLeftOpen, Plus, Settings } from 'lucide-react';
+import { FolderPlus, LayoutDashboard, NotebookPen, PanelLeftClose, PanelLeftOpen, Plus, Settings } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
 import { PROJECT_TYPES } from '../lib/constants';
@@ -12,6 +12,7 @@ import Avatar from './Avatar';
 import RoleBadge from './RoleBadge';
 import { AnvilMark } from './Icons';
 import CreateProjectModal from './CreateProjectModal';
+import { NotificationsButton } from './Notifications';
 
 const listItem = {
   hidden: { opacity: 0, x: -8 },
@@ -27,12 +28,14 @@ export default function Sidebar() {
   const [collapsedPref, setCollapsed] = useStoredToggle('apf-sidebar-collapsed', false);
   const wide = useMediaQuery('(min-width: 769px)');
   const collapsed = wide && collapsedPref;
-  const tip = (text) => (collapsed ? text : undefined);
+  // Collapsed, only icons show: their names appear as tooltips to the right.
+  const tip = (text) => (collapsed ? { 'data-tip': text, 'data-tip-pos': 'right' } : {});
+  const onOverview = useLocation().pathname === '/overview';
 
   return (
     <aside className={`sidebar ${collapsed ? 'collapsed' : ''}`}>
       <div className="sidebar-brand">
-        <button className="brand-mark" onClick={() => collapsed && setCollapsed(false)} tabIndex={collapsed ? 0 : -1} aria-label={collapsed ? 'Expand sidebar' : undefined} title={tip('Expand sidebar')}>
+        <button className="brand-mark" onClick={() => collapsed && setCollapsed(false)} tabIndex={collapsed ? 0 : -1} aria-label={collapsed ? 'Expand sidebar' : undefined} {...tip('Expand sidebar')}>
           <AnvilMark size={30} />
           {collapsed && (
             <span className="brand-expand">
@@ -45,14 +48,21 @@ export default function Sidebar() {
           <div className="brand-sub">PlainForge organization</div>
         </div>
         {wide && !collapsed && (
-          <button className="btn-icon sm collapse-btn" onClick={() => setCollapsed(true)} aria-label="Collapse sidebar" title="Collapse sidebar">
+          <button className="btn-icon sm collapse-btn" onClick={() => setCollapsed(true)} aria-label="Collapse sidebar" data-tip="Collapse sidebar">
             <PanelLeftClose size={17} />
           </button>
         )}
       </div>
 
       <nav className="side-section side-nav">
-        <NavLink to="/notes" className="side-item" title={tip('Notes')}>
+        <NavLink to="/overview" className="side-item" {...tip('Overview')}>
+          <span className="side-icon type-overview">
+            <LayoutDashboard size={16} />
+          </span>
+          <span className="side-label">Overview</span>
+        </NavLink>
+        {!onOverview && <NotificationsButton collapsed={collapsed} />}
+        <NavLink to="/notes" className="side-item" {...tip('Notes')}>
           <span className="side-icon type-notes">
             <NotebookPen size={16} />
           </span>
@@ -64,14 +74,14 @@ export default function Sidebar() {
         <div className="side-heading">
           <span className="side-heading-text">Projects</span>
           {isManager && (
-            <button className="btn-icon sm" onClick={() => setCreating(true)} title="Create project" aria-label="Create project">
+            <button className="btn-icon sm" onClick={() => setCreating(true)} data-tip="Create project" aria-label="Create project">
               <Plus size={16} />
             </button>
           )}
         </div>
         <nav className="side-list">
           {isManager && (
-            <button className="side-item create-item" onClick={() => setCreating(true)} title={tip('Create project')}>
+            <button className="side-item create-item" onClick={() => setCreating(true)} {...tip('Create project')}>
               <span className="side-icon dashed">
                 <FolderPlus size={16} />
               </span>
@@ -85,7 +95,7 @@ export default function Sidebar() {
             const Icon = PROJECT_TYPES[p.type]?.icon;
             return (
               <motion.div key={p.id} custom={i} variants={listItem} initial="hidden" animate="show">
-                <NavLink to={`/projects/${p.id}`} className="side-item" title={tip(p.name)}>
+                <NavLink to={`/projects/${p.id}`} className="side-item" {...tip(p.name)}>
                   <span className={`side-icon type-${p.type}`}>{Icon && <Icon size={16} />}</span>
                   <span className="side-label">{p.name}</span>
                 </NavLink>
@@ -105,8 +115,8 @@ export default function Sidebar() {
         <nav className="side-list">
           {users.map((u, i) => (
             <motion.div key={u.id} custom={i} variants={listItem} initial="hidden" animate="show">
-              <NavLink to={`/users/${u.id}`} className={`side-item user-item ${u.isOnline ? '' : 'offline'}`} title={tip(`${u.displayName}${u.isOnline ? ' · online' : ''}`)}>
-                <Avatar user={u} size={28} status />
+              <NavLink to={`/users/${u.id}`} className={`side-item user-item ${u.isOnline ? '' : 'offline'}`} {...tip(`${u.displayName}${u.isOnline ? ' · online' : ''}`)}>
+                <Avatar user={u} size={28} status tip={false} />
                 <span className="side-label">
                   {u.displayName}
                   {u.id === profile.id && <span className="you"> (you)</span>}
@@ -118,16 +128,16 @@ export default function Sidebar() {
         </nav>
       </section>
 
-      <NavLink to="/settings" className="side-footer" title={tip('Settings')}>
+      <NavLink to="/settings" className="side-footer" {...tip('Settings')}>
         <span className="side-footer-avatar">
-          <Avatar user={{ ...profile, isOnline: true }} size={34} status />
+          <Avatar user={{ ...profile, isOnline: true }} size={34} status tip={false} />
           {collapsed && isOwner && pendingLeaveRequests.length > 0 && <span className="notify-dot">{pendingLeaveRequests.length}</span>}
         </span>
         <div className="side-me">
           <div className="side-me-name">{profile.displayName}</div>
           <div className="side-me-role">{roleLabel(profile.role)}</div>
         </div>
-        <span className="settings-btn" title="Settings">
+        <span className="settings-btn" data-tip={collapsed ? undefined : 'Settings'}>
           <Settings size={18} />
           {isOwner && pendingLeaveRequests.length > 0 && <span className="notify-dot">{pendingLeaveRequests.length}</span>}
         </span>

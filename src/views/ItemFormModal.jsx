@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { addDoc, collection, doc, getDocs, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore';
-import { Film, Image as ImageIcon, Trash2 } from 'lucide-react';
+import { Film, FolderOpen, Image as ImageIcon, Trash2 } from 'lucide-react';
 import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { PLATFORMS } from '../lib/constants';
-import { driveFileId } from '../lib/drive';
+import { driveFileId, driveFolderId } from '../lib/drive';
+import DriveFolderPicker from '../components/DriveFolderPicker';
 import { todayISO } from '../lib/time';
 import Modal, { ConfirmModal } from '../components/Modal';
 import Segmented from '../components/Segmented';
@@ -20,6 +21,13 @@ export default function ItemFormModal({ open, onClose, project, item, onDeleted 
   const [form, setForm] = useState(empty);
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [browsing, setBrowsing] = useState(false);
+  const hasFolder = !!driveFolderId(project.driveFolder);
+
+  const pickFromDrive = ({ link, name, kind }) => {
+    setForm((f) => ({ ...f, driveLink: link, kind, title: f.title.trim() ? f.title : name.replace(/\.[^.]+$/, '').slice(0, 140) }));
+    setBrowsing(false);
+  };
 
   useEffect(() => {
     if (open) setForm(item ? { ...empty, ...item } : empty);
@@ -129,11 +137,18 @@ export default function ItemFormModal({ open, onClose, project, item, onDeleted 
                 ]}
               />
             </div>
-            <label className="field">
-              <span className="label">Google Drive link</span>
-              <input className={`input ${linkInvalid ? 'invalid' : ''}`} type="url" value={form.driveLink} onChange={set('driveLink')} placeholder="https://drive.google.com/file/d/…/view" required />
+            <div className="field">
+              <span className="label label-row">
+                Google Drive link
+                {hasFolder && (
+                  <button type="button" className="btn btn-soft sm" onClick={() => setBrowsing(true)}>
+                    <FolderOpen size={14} /> Choose from folder
+                  </button>
+                )}
+              </span>
+              <input className={`input ${linkInvalid ? 'invalid' : ''}`} type="url" value={form.driveLink} onChange={set('driveLink')} placeholder="https://drive.google.com/file/d/…/view" required aria-label="Google Drive link" />
               {linkInvalid && <span className="field-error">That doesn't look like a Google Drive file link.</span>}
-            </label>
+            </div>
             <div className="field">
               <span className="label">Social media platform</span>
               <Select
@@ -177,6 +192,7 @@ export default function ItemFormModal({ open, onClose, project, item, onDeleted 
           </div>
         </form>
       </Modal>
+      {hasFolder && <DriveFolderPicker open={browsing} onClose={() => setBrowsing(false)} projectId={project.id} onPick={pickFromDrive} />}
       <ConfirmModal open={confirmDelete} onClose={() => setConfirmDelete(false)} onConfirm={remove} busy={saving} danger title="Delete this item?" confirmLabel="Delete">
         “{item?.title}” and its discussion will be removed from the library. The file in Google Drive is not affected.
       </ConfirmModal>

@@ -23,3 +23,11 @@ export const driveThumbnail = (id, width = 800, key = null) =>
   withKey(`https://drive.google.com/thumbnail?id=${id}&sz=w${width}`, key, '&');
 export const drivePreview = (id, key = null) => withKey(`https://drive.google.com/file/d/${id}/preview`, key);
 export const driveView = (id, key = null) => withKey(`https://drive.google.com/file/d/${id}/view`, key);
+
+/** Extracts a Google Drive folder id from a folder link (…/drive/folders/<id>, …?id=<id>). */
+export function driveFolderId(url) {
+  if (!url || typeof url !== 'string') return null;
+  return url.match(/\/folders\/([\w-]{10,})/)?.[1] || url.match(/[?&]id=([\w-]{10,})/)?.[1] || null;
+}
+
+export const driveFolderUrl = (id) => `https://drive.google.com/drive/folders/${id}`;

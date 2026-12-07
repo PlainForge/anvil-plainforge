@@ -41,6 +41,7 @@ const projects = [
   { id: 'p-shorts', type: 'content', name: 'AI Shorts', description: 'Short-form AI videos for YouTube Shorts and TikTok. Upload renders to the shared Drive folder first.', members: ['u-jo', 'u-mi'] },
   { id: 'p-obby', type: 'roblox', name: 'Sky Obby Tycoon', description: 'Obby + tycoon hybrid. Target: public beta by end of month.', link: 'https://www.roblox.com/games/123456789', members: ['u-jo', 'u-ty'] },
   { id: 'p-site', type: 'webapp', name: 'Studio Website', description: 'Marketing site for the studio.', link: 'https://example.com', repo: 'https://github.com/example/site', members: ['u-mi'] },
+  { id: 'p-brand', type: 'custom', name: 'Brand Kit', description: 'Logos, colors and launch planning.', features: { tasks: true, library: true, chat: false }, members: ['u-jo'] },
 ];
 for (const p of projects) {
   const { id, ...data } = p;
@@ -99,6 +100,10 @@ const tasks = [
 for (const [i, t] of tasks.entries()) {
   await db.doc(`projects/p-obby/tasks/t-${i}`).set({ ...t, dueDate: t.dueDate ?? null, createdBy: 'u-co', createdAt: ago(500 - i * 50), updatedAt: ago(5), completedAt: t.status === 'done' ? ago(60) : null });
 }
+
+// Content-project tasks that link library items (posting an item completes them).
+await db.doc('projects/p-shorts/tasks/t-edit').set({ title: 'Edit underwater kingdom', status: 'inprogress', priority: 'high', assignees: ['u-jo'], items: ['i-2'], dueDate: '2026-12-12', description: '', createdBy: 'u-co', createdAt: ago(300), updatedAt: ago(5), completedAt: null });
+await db.doc('projects/p-shorts/tasks/t-thumb').set({ title: 'Cabin thumbnail variants', status: 'todo', priority: 'medium', assignees: ['u-mi'], items: ['i-3'], dueDate: null, description: '', createdBy: 'u-co', createdAt: ago(200), updatedAt: ago(5), completedAt: null });
 
 const chat = [
   ['u-co', 'Morning! Beta build goes out Friday.', 180],
