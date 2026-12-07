@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
-import { RefreshCw, Trash2 } from 'lucide-react';
+import { CircleCheck, CircleX, RefreshCw, Stethoscope, Trash2 } from 'lucide-react';
+import { formatRelative } from '../lib/time';
 import { callables, db } from '../firebase';
 import { useData } from '../context/DataContext';
 import { useToast } from '../context/ToastContext';
@@ -21,6 +22,7 @@ export default function ProjectSettingsModal({ open, onClose, project, initialTa
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [status, setStatus] = useState(null); // null | 'loading' | result
 
   useEffect(() => {
     if (open) {
@@ -71,6 +73,17 @@ export default function ProjectSettingsModal({ open, onClose, project, initialTa
       toast.error(err);
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const checkSync = async () => {
+    setStatus('loading');
+    try {
+      const { data } = await callables.githubSyncStatus({ projectId: project.id });
+      setStatus(data);
+    } catch (err) {
+      setStatus(null);
+      toast.error(err);
     }
   };
 
@@ -137,9 +150,39 @@ export default function ProjectSettingsModal({ open, onClose, project, initialTa
                     </strong>
                     <p className="muted small">New issues become tasks automatically. Import the open issues that don't have a task yet.</p>
                   </div>
-                  <button type="button" className="btn btn-soft sm" onClick={syncIssues} disabled={syncing}>
-                    <RefreshCw size={14} className={syncing ? 'spin' : ''} /> {syncing ? 'Importing…' : 'Import open issues'}
-                  </button>
+                  <span className="row-actions">
+                    <button type="button" className="btn btn-ghost sm" onClick={checkSync} disabled={status === 'loading'}>
+                      <Stethoscope size={14} /> {status === 'loading' ? 'Checking…' : 'Check sync'}
+                    </button>
+                    <button type="button" className="btn btn-soft sm" onClick={syncIssues} disabled={syncing}>
+                      <RefreshCw size={14} className={syncing ? 'spin' : ''} /> {syncing ? 'Importing…' : 'Import open issues'}
+                    </button>
+                  </span>
+                </div>
+              )}
+              {status && status !== 'loading' && (
+                <div className="sync-check">
+                  {status.checks.map((c) => (
+                    <div key={c.label} className={`sync-step ${c.ok ? 'ok' : 'bad'}`}>
+                      {c.ok ? <CircleCheck size={16} /> : <CircleX size={16} />}
+                      <span>
+                        <strong>{c.label}</strong>
+                        {c.detail && <span className="muted small block">{c.detail}</span>}
+                      </span>
+                    </div>
+                  ))}
+                  {status.last && (
+                    <p className="muted small">
+                      Last event received {formatRelative(status.last.at)}: {status.last.event}
+                      {status.last.action ? ` · ${status.last.action}` : ''}
+                      {status.last.repo ? ` in ${status.last.repo}` : ''} → {status.last.result}
+                    </p>
+                  )}
+                  {status.recent?.length > 0 && (
+                    <p className="muted small">
+                      Recent deliveries: {status.recent.slice(0, 5).map((d) => `${d.event}${d.action ? `.${d.action}` : ''} (${d.status})`).join(', ')}
+                    </p>
+                  )}
                 </div>
               )}
               <div className="danger-zone">

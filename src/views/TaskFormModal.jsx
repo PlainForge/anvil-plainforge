@@ -10,6 +10,7 @@ import { isManagerRole } from '../lib/roles';
 import Modal, { ConfirmModal } from '../components/Modal';
 import Segmented from '../components/Segmented';
 import Select from '../components/Select';
+import DatePicker from '../components/DatePicker';
 import { priorityOptions } from './TaskBoard';
 import UserPicker from '../components/UserPicker';
 
@@ -133,12 +134,12 @@ export default function TaskFormModal({ open, onClose, project, task, onDeleted 
                 <span className="label">Priority</span>
                 <Select value={form.priority} onChange={(priority) => setForm((f) => ({ ...f, priority }))} ariaLabel="Priority" options={priorityOptions} />
               </div>
-              <label className="field grow">
+              <div className="field grow">
                 <span className="label">
                   Due date <span className="optional">optional</span>
                 </span>
-                <input className="input" type="date" value={form.dueDate} onChange={set('dueDate')} />
-              </label>
+                <DatePicker value={form.dueDate} onChange={(dueDate) => setForm((f) => ({ ...f, dueDate }))} ariaLabel="Due date" />
+              </div>
             </div>
           </div>
           <div className="field">

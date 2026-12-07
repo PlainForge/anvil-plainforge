@@ -47,6 +47,7 @@ export const callables = {
   listDriveFolder: httpsCallable(functions, 'listDriveFolder'),
   clearTasks: httpsCallable(functions, 'clearTasks'),
   syncRepoIssues: httpsCallable(functions, 'syncRepoIssues'),
+  githubSyncStatus: httpsCallable(functions, 'githubSyncStatus'),
 };
 
 const region = env.VITE_FUNCTIONS_REGION || 'us-central1';

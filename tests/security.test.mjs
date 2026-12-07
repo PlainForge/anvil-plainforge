@@ -318,6 +318,7 @@ describe('cloud functions', () => {
     await assert.rejects(ty.call('listDriveFolder', { projectId: 'p-shorts' }), (e) => /permission-denied/.test(e.code));
     await assert.rejects(jo.call('listDriveFolder', { projectId: 'p-shorts' }), (e) => /failed-precondition/.test(e.code)); // no folder linked
   });
+  test('only managers can run the GitHub sync check', () => denied(jo.call('githubSyncStatus', { projectId: 'p-obby' })));
   test('the GitHub webhook rejects unsigned requests', async () => {
     const res = await fetch(`http://127.0.0.1:5001/${PROJECT}/${REGION}/githubWebhook`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-github-event': 'issues' }, body: '{}' });
     assert.ok([401, 503].includes(res.status), `status ${res.status}`);

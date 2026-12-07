@@ -101,6 +101,27 @@ function SelectBox({ on }) {
   return <span className={`pick-check task-check ${on ? 'on' : ''}`}>{on && <Check size={13} strokeWidth={3} />}</span>;
 }
 
+/** In select mode: picks (or unpicks) every task in one column / group. */
+function ColumnPick({ tasks, picked, onPick, label }) {
+  if (!tasks.length) return null;
+  const all = tasks.every((t) => picked.has(t.id));
+  return (
+    <button
+      type="button"
+      className={`col-pick ${all ? 'on' : ''}`}
+      onClick={(e) => {
+        e.stopPropagation();
+        onPick(tasks, !all);
+      }}
+      aria-pressed={all}
+      data-tip={all ? `Unselect all in ${label}` : `Select all in ${label}`}
+    >
+      <SelectBox on={all} />
+      <span>{all ? 'Unselect all' : 'Select all'}</span>
+    </button>
+  );
+}
+
 function TaskCardBody({ task, lookup, selecting, picked }) {
   return (
     <>
@@ -126,7 +147,7 @@ function TaskCardBody({ task, lookup, selecting, picked }) {
 }
 
 /** Kanban: one column per status; drag a card to another column to change its status. */
-function BoardView({ columns, dnd, canMove, open, lookup, selecting, picked }) {
+function BoardView({ columns, dnd, canMove, open, lookup, selecting, picked, pickMany }) {
   return (
     <div className="board" data-drag-scroll>
       {Object.entries(TASK_STATUSES).map(([key, s]) => (
@@ -135,6 +156,7 @@ function BoardView({ columns, dnd, canMove, open, lookup, selecting, picked }) {
             <span className="col-dot" style={{ background: s.color }} />
             <h3>{s.label}</h3>
             <span className="col-count">{columns[key].length}</span>
+            {selecting && <ColumnPick tasks={columns[key]} picked={picked} onPick={pickMany} label={s.label} />}
           </header>
           <div className="column-body" data-drag-scroll>
             <AnimatePresence initial={false}>
@@ -166,7 +188,7 @@ function BoardView({ columns, dnd, canMove, open, lookup, selecting, picked }) {
 }
 
 /** Rows grouped by status. Rows can be dragged between groups, or moved with the status menu. */
-function ListView({ columns, dnd, canMove, open, lookup, moveTo, selecting, picked }) {
+function ListView({ columns, dnd, canMove, open, lookup, moveTo, selecting, picked, pickMany }) {
   const [collapsed, setCollapsed] = useState({});
   return (
     <div className="task-list" data-drag-scroll>
@@ -174,12 +196,15 @@ function ListView({ columns, dnd, canMove, open, lookup, moveTo, selecting, pick
         const isCollapsed = collapsed[key] && !dnd.drag;
         return (
           <section key={key} className={`task-group ${dnd.over === key ? 'drop' : ''}`} data-drop-status={key} aria-label={s.label}>
-            <button type="button" className="task-group-head" onClick={() => setCollapsed((c) => ({ ...c, [key]: !c[key] }))} aria-expanded={!isCollapsed}>
-              <ChevronRight size={15} className={`group-caret ${isCollapsed ? '' : 'open'}`} />
-              <span className="col-dot" style={{ background: s.color }} />
-              <h3>{s.label}</h3>
-              <span className="col-count">{columns[key].length}</span>
-            </button>
+            <div className="task-group-bar">
+              <button type="button" className="task-group-head" onClick={() => setCollapsed((c) => ({ ...c, [key]: !c[key] }))} aria-expanded={!isCollapsed}>
+                <ChevronRight size={15} className={`group-caret ${isCollapsed ? '' : 'open'}`} />
+                <span className="col-dot" style={{ background: s.color }} />
+                <h3>{s.label}</h3>
+                <span className="col-count">{columns[key].length}</span>
+              </button>
+              {selecting && <ColumnPick tasks={columns[key]} picked={picked} onPick={pickMany} label={s.label} />}
+            </div>
             {!isCollapsed && (
               <div className="task-group-body">
                 <AnimatePresence initial={false}>
@@ -306,6 +331,12 @@ export default function TaskBoard({ project }) {
       else next.add(t.id);
       return next;
     });
+  const pickMany = (list, on) =>
+    setPicked((s) => {
+      const next = new Set(s);
+      list.forEach((t) => (on ? next.add(t.id) : next.delete(t.id)));
+      return next;
+    });
   const stopSelecting = () => {
     setSelecting(false);
     setPicked(new Set());
@@ -350,7 +381,7 @@ export default function TaskBoard({ project }) {
   };
 
   const open = (t) => (selecting ? togglePick(t) : navigate(`/projects/${project.id}/tasks/${t.id}`));
-  const viewProps = { columns, dnd, canMove, open, lookup, moveTo, selecting, picked };
+  const viewProps = { columns, dnd, canMove, open, lookup, moveTo, selecting, picked, pickMany };
 
   return (
     <div className="board-wrap">

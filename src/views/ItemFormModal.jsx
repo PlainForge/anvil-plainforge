@@ -11,6 +11,7 @@ import { todayISO } from '../lib/time';
 import Modal, { ConfirmModal } from '../components/Modal';
 import Segmented from '../components/Segmented';
 import Select, { ColorDot } from '../components/Select';
+import DatePicker from '../components/DatePicker';
 import { Thumbnail } from './ContentLibrary';
 
 const empty = { title: '', kind: 'video', driveLink: '', platform: 'youtube', posted: false, postedDate: '', postUrl: '', prompt: '' };
@@ -171,10 +172,10 @@ export default function ItemFormModal({ open, onClose, project, item, onDeleted 
             </div>
             {form.posted && (
               <div className="field-row">
-                <label className="field">
+                <div className="field">
                   <span className="label">Posted on</span>
-                  <input className="input" type="date" value={form.postedDate || ''} onChange={set('postedDate')} />
-                </label>
+                  <DatePicker value={form.postedDate || ''} onChange={(postedDate) => setForm((f) => ({ ...f, postedDate: postedDate || todayISO() }))} clearable={false} ariaLabel="Posted on" />
+                </div>
                 <label className="field grow">
                   <span className="label">
                     Post link <span className="optional">optional</span>

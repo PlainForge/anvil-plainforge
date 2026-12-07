@@ -805,7 +805,11 @@ export const githubWebhook = onRequest({ secrets: [GITHUB_WEBHOOK_SECRET] }, asy
 
   const event = req.get('x-github-event');
   const payload = req.body || {};
+  const summary = { event: event || null, action: payload.action || null, repo: payload.repository?.full_name || null, issue: payload.issue?.number ?? null };
   if (event !== 'issues' || !payload.issue || payload.issue.pull_request || !payload.repository?.full_name) {
+    // Draft items on a GitHub Projects board (e.g. "Backlog") are not issues and arrive as other events.
+    console.log('githubWebhook ignored', summary);
+    await recordDelivery({ ...summary, result: 'ignored' });
     res.status(202).send('Ignored.');
     return;
   }
@@ -813,11 +817,109 @@ export const githubWebhook = onRequest({ secrets: [GITHUB_WEBHOOK_SECRET] }, asy
     const repo = payload.repository.full_name;
     const projects = await projectsForRepo(repo);
     await Promise.all(projects.map((p) => applyIssueEvent(p.ref, payload, repoNameOf(p.data()) || repo)));
+    console.log('githubWebhook synced', { ...summary, projects: projects.map((p) => p.id) });
+    await recordDelivery({ ...summary, result: projects.length ? 'synced' : 'no-project', projects: projects.length });
     res.status(200).send(`Synced ${projects.length} project(s).`);
   } catch (err) {
-    console.error('githubWebhook failed', err);
+    console.error('githubWebhook failed', summary, err);
+    await recordDelivery({ ...summary, result: 'error', error: String(err.message || err).slice(0, 300) });
     res.status(500).send('Sync failed.');
   }
+});
+
+/** Remembers the last webhook delivery so "Check sync" can show whether GitHub is reaching the app. */
+async function recordDelivery(info) {
+  await db
+    .doc('system/githubWebhook')
+    .set({ last: { ...info, at: FieldValue.serverTimestamp() } }, { merge: true })
+    .catch(() => {});
+}
+
+/**
+ * "Check sync" in project settings: walks through everything issue sync needs and reports
+ * which step is missing (App credentials, permission, events, repository access, webhook, secret).
+ */
+export const githubSyncStatus = onCall({ secrets: [GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET] }, async (request) => {
+  const caller = await getCaller(request);
+  if (rank(caller.role) < 2) throw new HttpsError('permission-denied', 'Only owners and co-owners can do this.');
+  const project = await getProjectFor(caller, request.data?.projectId);
+  const repo = repoNameOf(project);
+  const expectedUrl = `https://us-central1-${process.env.GCLOUD_PROJECT || 'anvil-plainforge'}.cloudfunctions.net/githubWebhook`;
+  const checks = [];
+  const add = (label, ok, detail = '') => checks.push({ label, ok, detail });
+
+  add('Repository linked to this project', !!repo, repo || 'Pick a repository in the details above.');
+  add('Task board turned on', hasFeature(project, 'tasks'), hasFeature(project, 'tasks') ? '' : 'Issues become tasks only in projects with a task board.');
+
+  let secret = '';
+  try {
+    secret = GITHUB_WEBHOOK_SECRET.value() || '';
+  } catch {
+    secret = '';
+  }
+  add('Webhook secret stored in Firebase', !!secret, secret ? '' : 'Run: npx firebase functions:secrets:set GITHUB_WEBHOOK_SECRET, then deploy.');
+
+  let jwt = null;
+  try {
+    const { appId, privateKey } = githubAppCredentials();
+    jwt = githubAppJwt(appId, privateKey);
+    add('GitHub App credentials', true);
+  } catch {
+    add('GitHub App credentials', false, 'GITHUB_APP_ID or the private key is missing.');
+  }
+
+  if (jwt) {
+    const org = GITHUB_ORG.value();
+    try {
+      const inst = await githubJson(`/orgs/${encodeURIComponent(org)}/installation`, jwt);
+      add(`App installed on ${org}`, true);
+      const perm = inst.permissions?.issues;
+      add(
+        'Issues permission (read and write) accepted',
+        perm === 'write',
+        perm === 'write' ? '' : perm ? `The installation only has "${perm}". Accept the new permission: Organization settings → GitHub Apps → Configure.` : 'Give the App "Issues: Read and write", then accept it under Organization settings → GitHub Apps → Configure.',
+      );
+      const subscribed = (inst.events || []).includes('issues');
+      add('Subscribed to "Issues" events', subscribed, subscribed ? '' : 'In the App settings → Permissions & events → Subscribe to events, check "Issues" (and accept the change for the organization).');
+      if (repo) {
+        try {
+          const token = await githubInstallationToken();
+          const [owner, name] = repo.split('/');
+          await githubJson(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`, token);
+          add(`App can see ${repo}`, true);
+        } catch (err) {
+          add(`App can see ${repo}`, false, err.status === 404 ? 'The App is not installed on this repository. Under Configure, choose "All repositories" or add it.' : `GitHub answered ${err.status || 'with an error'}.`);
+        }
+      }
+    } catch (err) {
+      add(`App installed on ${org}`, false, err.status === 404 ? 'Install the App on the organization (App settings → Install App).' : `GitHub answered ${err.status || 'with an error'}.`);
+    }
+
+    try {
+      const hook = await githubJson('/app/hook/config', jwt);
+      const urlOk = (hook.url || '').replace(/\/$/, '') === expectedUrl;
+      add('Webhook URL', urlOk, urlOk ? '' : `It is "${hook.url || 'empty'}". Set it to ${expectedUrl} and make sure the webhook is Active.`);
+      add('Webhook sends JSON', hook.content_type === 'json', hook.content_type === 'json' ? '' : 'Set the content type to application/json.');
+    } catch (err) {
+      add('Webhook configured', false, err.status === 404 ? 'The App has no active webhook. Check "Active" under Webhook in the App settings.' : `GitHub answered ${err.status || 'with an error'}.`);
+    }
+
+    try {
+      const deliveries = await githubJson('/app/hook/deliveries?per_page=10', jwt);
+      const recent = (deliveries || []).map((d) => ({ at: d.delivered_at, event: d.event, action: d.action, status: d.status_code }));
+      const bad = recent.find((d) => d.status === 401);
+      add(
+        'GitHub reaches the app',
+        recent.length > 0 && !bad,
+        !recent.length ? 'GitHub has not sent any webhook yet. Open an issue after fixing the steps above.' : bad ? 'GitHub is sending, but the signature is rejected: the webhook secret in GitHub and in Firebase differ.' : '',
+      );
+      const last = (await db.doc('system/githubWebhook').get()).data()?.last || null;
+      return { checks, recent, last: last ? { ...last, at: last.at?.toDate?.().toISOString() || null } : null, webhookUrl: expectedUrl };
+    } catch (err) {
+      add('Recent deliveries', false, `Could not read them (${err.status || 'error'}).`);
+    }
+  }
+  return { checks, recent: [], last: null, webhookUrl: expectedUrl };
 });
 
 /** Closes or reopens the GitHub issue when its task moves into or out of Completed in the app. */
