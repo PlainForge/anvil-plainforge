@@ -165,7 +165,9 @@ The deploy runs without `--force`. If a change removes a Cloud Function, the dep
 
 ## GitHub issue sync
 
-A project with a linked repository gets a task for every issue. Closing the issue completes the task; completing the task closes the issue. Reopening either reopens the other. Moving a task between To do and In progress doesn't change GitHub. Issue assignees whose GitHub login matches a member are assigned to the task.
+A project with a linked repository gets a task for every issue. Closing the issue completes the task; completing the task closes the issue. Reopening either reopens the other. Issue assignees whose GitHub login matches a member are assigned to the task.
+
+**In progress** comes from the **Status** column of a GitHub Projects board (issues themselves are only open or closed). Moving an open issue to *In Progress* (or back to *Todo*, *Backlog*, …) on the board moves its task, and moving a task in the app moves the issue on every board it is on (to *Todo*, *In Progress* or *Done*). Column names containing "progress", "doing" or "review" count as In progress. Completed always follows the issue being closed.
 
 It uses the same GitHub App as the repository dropdown, with two more settings. In *Organization settings → Developer settings → GitHub Apps → your app*:
 
@@ -174,13 +176,14 @@ It uses the same GitHub App as the repository dropdown, with two more settings. 
    - Webhook URL: `https://us-central1-anvil-plainforge.cloudfunctions.net/githubWebhook`
    - Webhook secret: a long random string (for example from `openssl rand -hex 32`).
 3. **Subscribe to events:** check **Issues**.
-4. Store the same secret for the functions **before the next deploy**. The deploy fails while it's missing.
+4. For In progress sync: **Permissions → Organization permissions → Projects:** Read and write (accept it under *Configure* as above), and under **Subscribe to events** check **Projects v2 item**.
+5. Store the same secret for the functions **before the next deploy**. The deploy fails while it's missing.
 
    ```bash
    npx firebase functions:secrets:set GITHUB_WEBHOOK_SECRET
    ```
 
-When a repository is linked to a project, its open issues are imported once. *Project settings → Import open issues* does that again on demand.
+When a repository is linked to a project, its open issues are imported once, with their board status. *Project settings → Import open issues* does that again on demand and also re-syncs To do / In progress of existing tasks. *Check sync* there lists any missing App setting.
 
 ## Google Drive folder (content library)
 

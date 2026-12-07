@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { NavLink, useLocation } from 'react-router';
+import { NavLink } from 'react-router';
 import { motion } from 'motion/react';
 import { FolderPlus, LayoutDashboard, NotebookPen, PanelLeftClose, PanelLeftOpen, Plus, Settings } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -30,7 +30,6 @@ export default function Sidebar() {
   const collapsed = wide && collapsedPref;
   // Collapsed, only icons show: their names appear as tooltips to the right.
   const tip = (text) => (collapsed ? { 'data-tip': text, 'data-tip-pos': 'right' } : {});
-  const onOverview = useLocation().pathname === '/overview';
 
   return (
     <aside className={`sidebar ${collapsed ? 'collapsed' : ''}`}>
@@ -61,7 +60,6 @@ export default function Sidebar() {
           </span>
           <span className="side-label">Overview</span>
         </NavLink>
-        {!onOverview && <NotificationsButton collapsed={collapsed} />}
         <NavLink to="/notes" className="side-item" {...tip('Notes')}>
           <span className="side-icon type-notes">
             <NotebookPen size={16} />
@@ -128,20 +126,23 @@ export default function Sidebar() {
         </nav>
       </section>
 
-      <NavLink to="/settings" className="side-footer" {...tip('Settings')}>
-        <span className="side-footer-avatar">
-          <Avatar user={{ ...profile, isOnline: true }} size={34} status tip={false} />
-          {collapsed && isOwner && pendingLeaveRequests.length > 0 && <span className="notify-dot">{pendingLeaveRequests.length}</span>}
-        </span>
-        <div className="side-me">
-          <div className="side-me-name">{profile.displayName}</div>
-          <div className="side-me-role">{roleLabel(profile.role)}</div>
-        </div>
-        <span className="settings-btn" data-tip={collapsed ? undefined : 'Settings'}>
-          <Settings size={18} />
-          {isOwner && pendingLeaveRequests.length > 0 && <span className="notify-dot">{pendingLeaveRequests.length}</span>}
-        </span>
-      </NavLink>
+      <div className="side-footer">
+        <NavLink to="/settings" className="side-footer-link" {...tip('Settings')}>
+          <span className="side-footer-avatar">
+            <Avatar user={{ ...profile, isOnline: true }} size={34} status tip={false} />
+            {collapsed && isOwner && pendingLeaveRequests.length > 0 && <span className="notify-dot">{pendingLeaveRequests.length}</span>}
+          </span>
+          <div className="side-me">
+            <div className="side-me-name">{profile.displayName}</div>
+            <div className="side-me-role">{roleLabel(profile.role)}</div>
+          </div>
+          <span className="settings-btn" data-tip={collapsed ? undefined : 'Settings'}>
+            <Settings size={18} />
+            {isOwner && pendingLeaveRequests.length > 0 && <span className="notify-dot">{pendingLeaveRequests.length}</span>}
+          </span>
+        </NavLink>
+        <NotificationsButton />
+      </div>
 
       <CreateProjectModal open={creating} onClose={() => setCreating(false)} />
     </aside>

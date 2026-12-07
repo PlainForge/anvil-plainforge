@@ -141,9 +141,63 @@ img {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-* {
-  scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
+/* ───────────────────────── Scrollbars ─────────────────────────
+ * Custom pill-shaped scrollbars, hidden until the pointer is over a scrollable area.
+ * Their space is kept, so nothing shifts when they appear. Colors follow the theme (--text).
+ * Chrome, Edge and Safari use the ::-webkit-scrollbar styles. Chrome ignores those on any element that
+ * also sets scrollbar-color/scrollbar-width, so the standard properties are limited to Firefox.
+ * Elements with `scrollbar-width: none` keep their scrollbars hidden everywhere.
+ */
+:root {
+  --scroll-thumb: color-mix(in srgb, var(--text) 22%, transparent);
+  --scroll-thumb-hover: color-mix(in srgb, var(--text) 40%, transparent);
+  --scroll-thumb-active: color-mix(in srgb, var(--accent) 75%, transparent);
+}
+::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+  background: transparent;
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+/* The transparent border insets the thumb, so it reads as a slim pill floating inside the gutter. */
+::-webkit-scrollbar-thumb {
+  min-height: 36px;
+  min-width: 36px;
+  border: 3.5px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+  background-color: transparent;
+}
+*:hover::-webkit-scrollbar-thumb {
+  background-color: var(--scroll-thumb);
+}
+/* Over the thumb itself it widens and darkens; while dragging it takes the accent color. */
+::-webkit-scrollbar-thumb:hover {
+  border-width: 2.5px;
+  background-color: var(--scroll-thumb-hover);
+}
+::-webkit-scrollbar-thumb:active {
+  border-width: 2.5px;
+  background-color: var(--scroll-thumb-active);
+}
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Firefox: no shape control, but the same colors and hover-only behavior. */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+  *:hover {
+    scrollbar-color: var(--scroll-thumb) transparent;
+  }
 }
 
 .fill {
@@ -856,13 +910,20 @@ input[type='date'].input {
   padding: 5px 0;
 }
 .sidebar.collapsed .side-footer {
-  justify-content: center;
+  flex-direction: column-reverse;
+  gap: 4px;
   padding: 4px 0;
   background: transparent;
   border-color: transparent;
 }
-.sidebar.collapsed .side-footer:hover,
-.sidebar.collapsed .side-footer.active {
+.sidebar.collapsed .side-footer-link {
+  flex: none;
+  justify-content: center;
+  padding: 4px;
+  border-radius: 10px;
+}
+.sidebar.collapsed .side-footer-link:hover,
+.sidebar.collapsed .side-footer-link.active {
   background: var(--hover);
 }
 .brand-name {
@@ -1011,19 +1072,27 @@ input[type='date'].input {
 .side-footer {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 4px;
   margin: 8px 10px calc(10px + var(--safe-bottom));
-  padding: 9px 10px;
+  padding: 9px 8px 9px 10px;
   border-radius: 12px;
   background: var(--surface);
   border: 1px solid var(--border);
   transition: border-color 0.15s, background-color 0.15s;
 }
 .side-footer:hover,
-.side-footer.active {
+.side-footer:has(.side-footer-link.active) {
   border-color: var(--border-strong);
 }
-.side-footer.active .settings-btn {
+.side-footer-link {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: inherit;
+}
+.side-footer-link.active .settings-btn {
   color: var(--accent);
 }
 .side-me {
@@ -1051,7 +1120,7 @@ input[type='date'].input {
   color: var(--text-2);
   transition: transform 0.3s var(--ease), color 0.15s;
 }
-.side-footer:hover .settings-btn {
+.side-footer-link:hover .settings-btn {
   transform: rotate(45deg);
   color: var(--text);
 }
@@ -4471,18 +4540,32 @@ a.project-row:hover {
   display: inline-grid;
   place-items: center;
 }
-.notif-btn .notify-dot {
-  display: none;
-}
-.sidebar.collapsed .notif-btn .notify-dot {
+.notif-btn {
+  position: relative;
   display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: background-color 0.15s, color 0.15s;
 }
-.sidebar.collapsed .side-badge {
-  display: none;
-}
+.notif-btn:hover,
 .notif-btn.active {
-  background: var(--active);
+  background: var(--hover);
   color: var(--text);
+}
+.notif-btn.has-unread {
+  color: var(--text);
+}
+.notif-btn .notify-dot {
+  top: 0;
+  right: 0;
 }
 .notif-pop {
   position: fixed;

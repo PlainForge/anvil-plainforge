@@ -92,8 +92,8 @@ export function NotificationActions({ items }) {
   );
 }
 
-/** Bell in the sidebar with the unread count; opens the notifications in a popover (a sheet on phones). */
-export function NotificationsButton({ collapsed }) {
+/** Bell next to Settings at the bottom of the sidebar, with the unread count; opens the notifications in a popover (a sheet on phones). */
+export function NotificationsButton() {
   const { notifications, unreadCount } = useData();
   const navigate = useNavigate();
   const wide = useMediaQuery('(min-width: 769px)');
@@ -104,10 +104,11 @@ export function NotificationsButton({ collapsed }) {
 
   useLayoutEffect(() => {
     if (!open || !wide) return;
+    // The bell sits at the bottom of the sidebar: open to its right, growing upwards from it.
     const r = btnRef.current.getBoundingClientRect();
     const width = Math.min(380, window.innerWidth - 16);
-    const top = Math.max(8, Math.min(r.top, window.innerHeight - 520));
-    setPos({ left: r.right + 10, top, width });
+    const left = Math.min(r.right + 10, window.innerWidth - width - 8);
+    setPos({ left, bottom: Math.max(8, window.innerHeight - r.bottom), width });
   }, [open, wide]);
 
   useEffect(() => {
@@ -147,19 +148,15 @@ export function NotificationsButton({ collapsed }) {
       <button
         ref={btnRef}
         type="button"
-        className={`side-item notif-btn ${open ? 'active' : ''}`}
+        className={`notif-btn ${open ? 'active' : ''} ${unreadCount ? 'has-unread' : ''}`}
         onClick={() => setOpen((o) => !o)}
         aria-label={label}
         aria-expanded={open}
-        data-tip={collapsed ? label : undefined}
+        data-tip={open ? undefined : label}
         data-tip-pos="right"
       >
-        <span className="side-icon type-notif">
-          <Bell size={16} />
-          {unreadCount > 0 && <span className="notify-dot">{unreadCount > 99 ? '99+' : unreadCount}</span>}
-        </span>
-        <span className="side-label">Notifications</span>
-        {unreadCount > 0 && <span className="side-badge">{unreadCount > 99 ? '99+' : unreadCount}</span>}
+        <Bell size={18} />
+        {unreadCount > 0 && <span className="notify-dot">{unreadCount > 99 ? '99+' : unreadCount}</span>}
       </button>
 
       {wide ? (
@@ -171,7 +168,7 @@ export function NotificationsButton({ collapsed }) {
                 className="notif-pop"
                 role="dialog"
                 aria-label="Notifications"
-                style={{ left: pos.left, top: pos.top, width: pos.width }}
+                style={{ left: pos.left, bottom: pos.bottom, width: pos.width, transformOrigin: 'bottom left' }}
                 initial={{ opacity: 0, x: -6, scale: 0.98 }}
                 animate={{ opacity: 1, x: 0, scale: 1 }}
                 exit={{ opacity: 0, x: -6, scale: 0.98, transition: { duration: 0.1 } }}

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { addDoc, collection, deleteDoc, doc, limitToLast, orderBy, query, serverTimestamp } from 'firebase/firestore';
 import { AnimatePresence, motion } from 'motion/react';
 import { ArrowUp, AtSign, MessagesSquare, Trash2 } from 'lucide-react';
@@ -12,8 +12,44 @@ import { formatDayLabel, formatTime, toDate } from '../lib/time';
 import Avatar from './Avatar';
 import { isManagerRole } from '../lib/roles';
 import EmptyState, { Spinner } from './EmptyState';
+import { PanelVisibleContext } from './SidePanel';
 
 const GROUP_GAP_MS = 5 * 60 * 1000;
+
+/** The page a chat's notifications link to (see notifications in functions/index.js), or null. */
+function notificationPage(path, meId) {
+  const [root, a, b, c] = path;
+  if (root === 'dms') {
+    const other = String(a).split('_').find((id) => id !== meId);
+    return other ? `/users/${other}` : null;
+  }
+  if (root !== 'projects') return null;
+  if (b === 'messages') return `/projects/${a}/chat`;
+  if (b === 'tasks' || b === 'items') return `/projects/${a}/${b}/${c}`;
+  return null;
+}
+
+/**
+ * While a chat is on screen, its notifications are already seen: remove them, including ones
+ * that arrive while it stays open.
+ */
+function useClearChatNotifications(path, meId) {
+  const visible = useContext(PanelVisibleContext);
+  const { notifications, dismiss } = useData();
+  const page = notificationPage(path, meId);
+  const [pageVisible, setPageVisible] = useState(() => document.visibilityState === 'visible');
+
+  useEffect(() => {
+    const onChange = () => setPageVisible(document.visibilityState === 'visible');
+    document.addEventListener('visibilitychange', onChange);
+    return () => document.removeEventListener('visibilitychange', onChange);
+  }, []);
+
+  useEffect(() => {
+    if (!visible || !pageVisible || !page) return;
+    notifications.filter((n) => n.link && n.link.split('?')[0] === page).forEach((n) => dismiss(n));
+  }, [visible, pageVisible, page, notifications, dismiss]);
+}
 const isTouch = () => window.matchMedia('(pointer: coarse)').matches;
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // The "@query" being typed right before the caret.
@@ -65,6 +101,7 @@ export default function Chat({ path, placeholder = 'Write a message…', emptyTi
   const { user } = useAuth();
   const { isManager, users, projectById } = useData();
   const moderator = canModerate ?? isManager;
+  useClearChatNotifications(path, user.uid);
   const lookup = useUserLookup();
   const toast = useToast();
   const { data: messages, loading } = useQuerySnapshot(

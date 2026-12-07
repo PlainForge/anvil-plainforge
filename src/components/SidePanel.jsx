@@ -1,7 +1,10 @@
-import { useEffect, useState } from 'react';
+import { createContext, useEffect, useState } from 'react';
 import { PanelLeftClose, PanelRightClose, X } from 'lucide-react';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useStoredToggle } from '../hooks/useStoredToggle';
+
+/** Whether the surrounding side panel is showing (true outside of a panel). */
+export const PanelVisibleContext = createContext(true);
 
 /**
  * Side panel (group chat, discussions, direct messages). `side` is 'right' (default) or 'left'.
@@ -56,7 +59,7 @@ export default function SidePanel({ title, icon: Icon, storageKey, openInitially
               {!docked ? <X size={18} /> : side === 'left' ? <PanelLeftClose size={17} /> : <PanelRightClose size={17} />}
             </button>
           </div>
-          {children}
+          <PanelVisibleContext.Provider value={open}>{children}</PanelVisibleContext.Provider>
         </div>
       </aside>
     </>

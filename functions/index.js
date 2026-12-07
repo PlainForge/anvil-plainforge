@@ -661,10 +661,156 @@ export const onItemPostedChange = onDocumentUpdated('projects/{pid}/items/{iid}'
 
 /* ───────────────────────── GitHub issue sync ─────────────────────────
  * Projects with a linked repository get a task for every issue (task id `gh-<issue id>`).
- *   GitHub → app: the `githubWebhook` endpoint receives `issues` events from the GitHub App.
- *   App → GitHub: `onTaskStatusChange` closes the issue when its task is completed and reopens it
- *   when the task leaves Completed. Moving between To do and In progress doesn't touch GitHub.
+ *   GitHub → app: the `githubWebhook` endpoint receives `issues` events from the GitHub App
+ *   (open/closed, title, assignees) and `projects_v2_item` events (the "Status" column of a
+ *   GitHub Projects board, which is where an issue is marked In progress).
+ *   App → GitHub: `onTaskStatusChange` closes the issue when its task is completed, reopens it
+ *   when the task leaves Completed, and moves the issue to the matching Status column on every
+ *   GitHub Projects board it is on.
+ * Completed always follows the issue being closed; the Status column only decides between
+ * To do and In progress, so the two can't contradict each other.
  */
+
+/** Maps a GitHub Projects "Status" option name to a task status. */
+function statusFromColumn(name) {
+  const n = String(name || '').trim().toLowerCase();
+  if (!n) return null;
+  if (/progress|doing|working|wip|started|review/.test(n)) return 'inprogress';
+  if (/done|complete|closed|finished|shipped/.test(n)) return 'done';
+  return 'todo';
+}
+
+/** The Status option to use for a task status: the standard name first ("Todo", "In Progress", "Done"), then any that maps to it. */
+function columnFor(options, status) {
+  const standard = { todo: /^to ?do$/i, inprogress: /^in ?progress$/i, done: /^done$/i }[status];
+  return options.find((o) => standard.test(o.name.trim())) || options.find((o) => statusFromColumn(o.name) === status) || null;
+}
+
+async function githubGraphql(query, variables, token) {
+  const res = await githubJson('/graphql', token, { method: 'POST', body: { query, variables } });
+  if (res?.errors?.length) {
+    const err = new Error(`GitHub GraphQL: ${res.errors.map((e) => e.message).join('; ')}`);
+    err.status = res.errors.some((e) => e.type === 'FORBIDDEN' || e.type === 'INSUFFICIENT_SCOPES') ? 403 : 400;
+    throw err;
+  }
+  return res.data;
+}
+
+const STATUS_VALUE = 'status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }';
+
+/** Task status from an issue's GitHub Projects boards (the first board item that has a Status), or null. */
+function statusFromItems(items) {
+  const withStatus = (items || []).find((i) => !i.isArchived && i.status?.name);
+  return withStatus ? statusFromColumn(withStatus.status.name) : null;
+}
+
+/** Open issues of a repository → their status on GitHub Projects boards (issue database id → task status). */
+async function openIssueColumns(repo, token) {
+  const [owner, name] = repo.split('/');
+  const map = new Map();
+  let after = null;
+  for (let page = 0; page < 5; page++) {
+    const data = await githubGraphql(
+      `query($owner: String!, $name: String!, $after: String) {
+        repository(owner: $owner, name: $name) {
+          issues(states: OPEN, first: 100, after: $after) {
+            pageInfo { hasNextPage endCursor }
+            nodes { databaseId projectItems(first: 10) { nodes { isArchived ${STATUS_VALUE} } } }
+          }
+        }
+      }`,
+      { owner, name, after },
+      token,
+    );
+    const issues = data.repository?.issues;
+    for (const issue of issues?.nodes || []) {
+      const status = statusFromItems(issue.projectItems?.nodes);
+      if (status) map.set(issue.databaseId, status);
+    }
+    if (!issues?.pageInfo?.hasNextPage) break;
+    after = issues.pageInfo.endCursor;
+  }
+  return map;
+}
+
+/** Moves an issue to the column matching `status` on every GitHub Projects board it is on. */
+async function setIssueColumn(repo, number, status, token) {
+  const [owner, name] = repo.split('/');
+  const data = await githubGraphql(
+    `query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) {
+        issue(number: $number) {
+          projectItems(first: 20) {
+            nodes {
+              id
+              isArchived
+              ${STATUS_VALUE}
+              project { id field(name: "Status") { ... on ProjectV2SingleSelectField { id options { id name } } } }
+            }
+          }
+        }
+      }
+    }`,
+    { owner, name, number: Number(number) },
+    token,
+  );
+  for (const item of data.repository?.issue?.projectItems?.nodes || []) {
+    const field = item.project?.field;
+    if (item.isArchived || !field?.options?.length) continue;
+    if (statusFromColumn(item.status?.name) === status) continue;
+    const option = columnFor(field.options, status);
+    if (!option) continue;
+    await githubGraphql(
+      `mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
+        updateProjectV2ItemFieldValue(input: { projectId: $project, itemId: $item, fieldId: $field, value: { singleSelectOptionId: $option } }) { projectV2Item { id } }
+      }`,
+      { project: item.project.id, item: item.id, field: field.id, option: option.id },
+      token,
+    );
+  }
+}
+
+/** Applies a `projects_v2_item` event (an issue's Status column changed on a GitHub Projects board). */
+async function applyProjectItemEvent(payload) {
+  const item = payload.projects_v2_item;
+  if (!item?.node_id || item.content_type !== 'Issue' || !['created', 'edited', 'restored'].includes(payload.action)) return { result: 'ignored' };
+  const changed = payload.changes?.field_value;
+  if (payload.action === 'edited' && changed?.field_name && changed.field_name !== 'Status') return { result: 'ignored' };
+
+  const token = await githubInstallationToken();
+  const data = await githubGraphql(
+    `query($id: ID!) {
+      node(id: $id) {
+        ... on ProjectV2Item {
+          isArchived
+          ${STATUS_VALUE}
+          content { ... on Issue { databaseId number state repository { nameWithOwner } } }
+        }
+      }
+    }`,
+    { id: item.node_id },
+    token,
+  );
+  const node = data.node;
+  const issue = node?.content;
+  if (!issue?.databaseId || node.isArchived) return { result: 'ignored' };
+  const status = statusFromColumn(node.status?.name);
+  // Closed issues stay Completed, and Completed only comes from closing the issue.
+  if (issue.state !== 'OPEN' || !status || status === 'done') return { result: 'ignored', issue: issue.number };
+
+  const projects = await projectsForRepo(issue.repository.nameWithOwner);
+  let updated = 0;
+  await Promise.all(
+    projects.map(async (p) => {
+      const ref = p.ref.collection('tasks').doc(`gh-${issue.databaseId}`);
+      const snap = await ref.get();
+      if (!snap.exists || (snap.data().status || 'todo') === status || snap.data().status === 'done') return;
+      await ref.update({ status, completedAt: null, updatedAt: FieldValue.serverTimestamp() });
+      updated++;
+    }),
+  );
+  return { result: updated ? 'synced' : 'unchanged', issue: issue.number, repo: issue.repository.nameWithOwner, projects: updated };
+}
 
 const repoNameOf = (project) => {
   const name = project?.repoFullName || project?.repo?.match(/github\.com\/([^/]+\/[^/?#]+)/)?.[1]?.replace(/\.git$/, '') || '';
@@ -767,13 +913,27 @@ async function importOpenIssues(projectRef, repo) {
     if (data.length < 100) break;
   }
   if (!issues.length) return 0;
+  // In progress lives on GitHub Projects boards; without access to them, issues just start as To do.
+  const columns = await openIssueColumns(repo, token).catch((err) => {
+    console.warn(`Reading the Projects status of ${repo} failed`, err.message);
+    return new Map();
+  });
   const refs = issues.map((i) => projectRef.collection('tasks').doc(`gh-${i.id}`));
   const existing = await db.getAll(...refs);
   const writer = db.bulkWriter();
   let created = 0;
   for (const [n, issue] of issues.entries()) {
-    if (existing[n].exists) continue;
-    writer.set(refs[n], await taskFromIssue(issue, repo));
+    const column = columns.get(issue.id);
+    const status = column === 'inprogress' ? 'inprogress' : column === 'todo' ? 'todo' : null;
+    if (existing[n].exists) {
+      // Re-sync To do / In progress of tasks that already exist (Completed follows the issue state).
+      const current = existing[n].data().status || 'todo';
+      if (status && current !== 'done' && current !== status) writer.update(refs[n], { status, updatedAt: FieldValue.serverTimestamp() });
+      continue;
+    }
+    const task = await taskFromIssue(issue, repo);
+    if (status) task.status = status;
+    writer.set(refs[n], task);
     created++;
   }
   await writer.close();
@@ -805,6 +965,21 @@ export const githubWebhook = onRequest({ secrets: [GITHUB_WEBHOOK_SECRET] }, asy
 
   const event = req.get('x-github-event');
   const payload = req.body || {};
+  if (event === 'projects_v2_item') {
+    const summary = { event, action: payload.action || null, item: payload.projects_v2_item?.node_id || null };
+    try {
+      const outcome = await applyProjectItemEvent(payload);
+      console.log('githubWebhook project item', { ...summary, ...outcome });
+      await recordDelivery({ ...summary, ...outcome });
+      res.status(outcome.result === 'ignored' ? 202 : 200).send(outcome.result);
+    } catch (err) {
+      console.error('githubWebhook project item failed', summary, err);
+      await recordDelivery({ ...summary, result: 'error', error: String(err.message || err).slice(0, 300) });
+      res.status(500).send('Sync failed.');
+    }
+    return;
+  }
+
   const summary = { event: event || null, action: payload.action || null, repo: payload.repository?.full_name || null, issue: payload.issue?.number ?? null };
   if (event !== 'issues' || !payload.issue || payload.issue.pull_request || !payload.repository?.full_name) {
     // Draft items on a GitHub Projects board (e.g. "Backlog") are not issues and arrive as other events.
@@ -881,6 +1056,18 @@ export const githubSyncStatus = onCall({ secrets: [GITHUB_APP_PRIVATE_KEY, GITHU
       );
       const subscribed = (inst.events || []).includes('issues');
       add('Subscribed to "Issues" events', subscribed, subscribed ? '' : 'In the App settings → Permissions & events → Subscribe to events, check "Issues" (and accept the change for the organization).');
+      const projectsPerm = inst.permissions?.organization_projects;
+      add(
+        'Projects permission (read and write), for In progress sync',
+        projectsPerm === 'write',
+        projectsPerm === 'write' ? '' : 'Give the App the organization permission "Projects: Read and write", then accept it under Organization settings → GitHub Apps → Configure.',
+      );
+      const projectEvents = (inst.events || []).includes('projects_v2_item');
+      add(
+        'Subscribed to "Projects v2 item" events, for In progress sync',
+        projectEvents,
+        projectEvents ? '' : 'In the App settings → Permissions & events → Subscribe to events, check "Projects v2 item".',
+      );
       if (repo) {
         try {
           const token = await githubInstallationToken();
@@ -922,24 +1109,43 @@ export const githubSyncStatus = onCall({ secrets: [GITHUB_APP_PRIVATE_KEY, GITHU
   return { checks, recent: [], last: null, webhookUrl: expectedUrl };
 });
 
-/** Closes or reopens the GitHub issue when its task moves into or out of Completed in the app. */
+/**
+ * When a synced task's status changes in the app: closes or reopens its GitHub issue, and moves the
+ * issue to the matching Status column (Todo / In Progress / Done) on its GitHub Projects boards.
+ * Changes that came from GitHub already match there, so nothing is written back (no loops).
+ */
 export const onTaskStatusChange = onDocumentUpdated({ document: 'projects/{pid}/tasks/{tid}', secrets: [GITHUB_APP_PRIVATE_KEY] }, async (event) => {
   const before = event.data.before.data();
   const after = event.data.after.data();
   const gh = after?.github;
-  if (!gh?.repo || !gh.number || (before?.status || 'todo') === (after.status || 'todo')) return;
-  const wantClosed = after.status === 'done';
-  if (wantClosed === (gh.state === 'closed')) return;
+  const to = after?.status || 'todo';
+  if (!gh?.repo || !gh.number || (before?.status || 'todo') === to) return;
   const [owner, name] = gh.repo.split('/');
+  let token;
   try {
-    const token = await githubInstallationToken();
-    await githubJson(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues/${Number(gh.number)}`, token, {
-      method: 'PATCH',
-      body: wantClosed ? { state: 'closed', state_reason: 'completed' } : { state: 'open' },
-    });
-    await event.data.after.ref.update({ 'github.state': wantClosed ? 'closed' : 'open' });
+    token = await githubInstallationToken();
   } catch (err) {
-    console.error(`Could not ${wantClosed ? 'close' : 'reopen'} ${gh.repo}#${gh.number}`, err);
+    console.error('GitHub App token unavailable', err.message);
+    return;
+  }
+
+  const wantClosed = to === 'done';
+  if (wantClosed !== (gh.state === 'closed')) {
+    try {
+      await githubJson(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues/${Number(gh.number)}`, token, {
+        method: 'PATCH',
+        body: wantClosed ? { state: 'closed', state_reason: 'completed' } : { state: 'open' },
+      });
+      await event.data.after.ref.update({ 'github.state': wantClosed ? 'closed' : 'open' });
+    } catch (err) {
+      console.error(`Could not ${wantClosed ? 'close' : 'reopen'} ${gh.repo}#${gh.number}`, err);
+    }
+  }
+
+  try {
+    await setIssueColumn(gh.repo, gh.number, to, token);
+  } catch (err) {
+    console.warn(`Could not move ${gh.repo}#${gh.number} on its GitHub Projects board`, err.message);
   }
 });
 
