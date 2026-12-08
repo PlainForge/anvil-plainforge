@@ -745,7 +745,7 @@ async function setIssueColumn(repo, number, status, token) {
               id
               isArchived
               ${STATUS_VALUE}
-              project { id field(name: "Status") { ... on ProjectV2SingleSelectField { id options { id name } } } }
+              project { id title field(name: "Status") { ... on ProjectV2SingleSelectField { id options { id name } } } }
             }
           }
         }
@@ -754,12 +754,28 @@ async function setIssueColumn(repo, number, status, token) {
     { owner, name, number: Number(number) },
     token,
   );
-  for (const item of data.repository?.issue?.projectItems?.nodes || []) {
+  const items = data.repository?.issue?.projectItems?.nodes || [];
+  const report = { boards: items.length, moved: [], skipped: [] };
+  for (const item of items) {
     const field = item.project?.field;
-    if (item.isArchived || !field?.options?.length) continue;
-    if (statusFromColumn(item.status?.name) === status) continue;
+    const board = item.project?.title || item.project?.id;
+    if (item.isArchived) {
+      report.skipped.push(`${board}: archived item`);
+      continue;
+    }
+    if (!field?.options?.length) {
+      report.skipped.push(`${board}: no single-select "Status" field`);
+      continue;
+    }
+    if (statusFromColumn(item.status?.name) === status) {
+      report.skipped.push(`${board}: already in "${item.status?.name}"`);
+      continue;
+    }
     const option = columnFor(field.options, status);
-    if (!option) continue;
+    if (!option) {
+      report.skipped.push(`${board}: no column for ${status} (has ${field.options.map((o) => o.name).join(', ')})`);
+      continue;
+    }
     await githubGraphql(
       `mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
         updateProjectV2ItemFieldValue(input: { projectId: $project, itemId: $item, fieldId: $field, value: { singleSelectOptionId: $option } }) { projectV2Item { id } }
@@ -767,7 +783,9 @@ async function setIssueColumn(repo, number, status, token) {
       { project: item.project.id, item: item.id, field: field.id, option: option.id },
       token,
     );
+    report.moved.push(`${board}: ${item.status?.name || 'no status'} → ${option.name}`);
   }
+  return report;
 }
 
 /** Applies a `projects_v2_item` event (an issue's Status column changed on a GitHub Projects board). */
@@ -1014,6 +1032,66 @@ async function recordDelivery(info) {
  * "Check sync" in project settings: walks through everything issue sync needs and reports
  * which step is missing (App credentials, permission, events, repository access, webhook, secret).
  */
+/** Looks at a few open issues and reports which GitHub Projects boards the App sees them on. */
+async function checkIssueBoards(repo, token, add) {
+  const [owner, name] = repo.split('/');
+  try {
+    const data = await githubGraphql(
+      `query($owner: String!, $name: String!) {
+        repository(owner: $owner, name: $name) {
+          issues(states: OPEN, first: 5, orderBy: { field: UPDATED_AT, direction: DESC }) {
+            nodes {
+              number
+              projectItems(first: 10) {
+                nodes {
+                  isArchived
+                  ${STATUS_VALUE}
+                  project { title owner { __typename } field(name: "Status") { ... on ProjectV2SingleSelectField { options { name } } } }
+                }
+              }
+            }
+          }
+        }
+      }`,
+      { owner, name },
+      token,
+    );
+    const issues = data.repository?.issues?.nodes || [];
+    if (!issues.length) {
+      add('Open issues on a GitHub Projects board', false, 'The repository has no open issues to check.');
+      return;
+    }
+    const lines = [];
+    let onBoard = 0;
+    let missingColumn = false;
+    for (const issue of issues) {
+      const items = (issue.projectItems?.nodes || []).filter((i) => !i.isArchived);
+      if (!items.length) {
+        lines.push(`#${issue.number}: on no board`);
+        continue;
+      }
+      onBoard++;
+      for (const i of items) {
+        const options = i.project?.field?.options?.map((o) => o.name) || [];
+        const hasProgress = options.some((o) => statusFromColumn(o) === 'inprogress');
+        if (!hasProgress) missingColumn = true;
+        lines.push(
+          `#${issue.number}: "${i.project?.title}" (${i.project?.owner?.__typename === 'User' ? 'personal board' : 'org board'}), Status "${i.status?.name || 'none'}"${
+            options.length ? `, columns: ${options.join(' / ')}` : ', no Status field'
+          }${hasProgress ? '' : ' (no In progress column)'}`,
+        );
+      }
+    }
+    add(
+      'Open issues on a GitHub Projects board',
+      onBoard > 0 && !missingColumn,
+      `${onBoard ? '' : 'In progress lives in the Status column of a GitHub Projects board; issues on no board can only be open or closed. Add the issues to an organization board. '}${lines.join(' · ')}`,
+    );
+  } catch (err) {
+    add('Open issues on a GitHub Projects board', false, err.status === 403 ? 'The App may not read Projects. Give it the organization permission "Projects: Read and write" and accept it.' : `Could not check (${err.message}).`);
+  }
+}
+
 export const githubSyncStatus = onCall({ secrets: [GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET] }, async (request) => {
   const caller = await getCaller(request);
   if (rank(caller.role) < 2) throw new HttpsError('permission-denied', 'Only owners and co-owners can do this.');
@@ -1080,6 +1158,7 @@ export const githubSyncStatus = onCall({ secrets: [GITHUB_APP_PRIVATE_KEY, GITHU
           const [owner, name] = repo.split('/');
           await githubJson(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`, token);
           add(`App can see ${repo}`, true);
+          await checkIssueBoards(repo, token, add);
         } catch (err) {
           add(`App can see ${repo}`, false, err.status === 404 ? 'The App is not installed on this repository. Under Configure, choose "All repositories" or add it.' : `GitHub answered ${err.status || 'with an error'}.`);
         }
@@ -1101,6 +1180,14 @@ export const githubSyncStatus = onCall({ secrets: [GITHUB_APP_PRIVATE_KEY, GITHU
       const deliveries = await githubJson('/app/hook/deliveries?per_page=10', jwt);
       const recent = (deliveries || []).map((d) => ({ at: d.delivered_at, event: d.event, action: d.action, status: d.status_code }));
       const bad = recent.find((d) => d.status === 401);
+      const boardEvent = (deliveries || []).some((d) => d.event === 'projects_v2_item');
+      add(
+        'GitHub sends board moves (Projects v2 item events)',
+        boardEvent,
+        boardEvent
+          ? ''
+          : 'None of the recent deliveries is a board move. Moving a card only sends one when the board belongs to the organization (not a personal account), the App has "Projects" permission, and "Projects v2 item" is checked under Subscribe to events. Drag an issue between columns to test.',
+      );
       add(
         'GitHub reaches the app',
         recent.length > 0 && !bad,
@@ -1149,9 +1236,14 @@ export const onTaskStatusChange = onDocumentUpdated({ document: 'projects/{pid}/
   }
 
   try {
-    await setIssueColumn(gh.repo, gh.number, to, token);
+    const report = await setIssueColumn(gh.repo, gh.number, to, token);
+    if (!report.boards) {
+      console.warn(`${gh.repo}#${gh.number} → ${to}: the issue is on no GitHub Projects board the App can see (add it to an organization board, and give the App "Projects: Read and write").`);
+    } else {
+      console.log(`${gh.repo}#${gh.number} → ${to}`, report);
+    }
   } catch (err) {
-    console.warn(`Could not move ${gh.repo}#${gh.number} on its GitHub Projects board`, err.message);
+    console.error(`Could not move ${gh.repo}#${gh.number} on its GitHub Projects board`, err.message);
   }
 });
 
