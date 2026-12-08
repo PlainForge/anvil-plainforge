@@ -8,6 +8,7 @@ Project hub for the organization. Built with React (Vite) and Firebase. Sign-in 
 - **Mentions and direct messages:** tag people with `@name` in any chat; message anyone from their profile. Both show up as notifications.
 - **Task board:** select tasks to move or delete them together. Owners and co-owners can clear tasks in bulk (by column, by age, or all).
 - **Automation:** marking a video or image as posted completes the tasks that link it (and un-posting puts them back). A linked GitHub repository's issues become tasks and stay in sync.
+- **Commits:** projects with a linked repository have a Commits tab: the repository's history by branch, with each commit's title, description, author, changed files and a link to it on GitHub.
 - **Roles:** Owner, Co-Owner, Contributor
 - **Members list:** shows who is online
 - **Appearance:** light, dark, or device theme
@@ -184,6 +185,12 @@ It uses the same GitHub App as the repository dropdown, with two more settings. 
    ```
 
 When a repository is linked to a project, its open issues are imported once, with their board status. *Project settings → Import open issues* does that again on demand and also re-syncs To do / In progress of existing tasks. *Check sync* there lists any missing App setting.
+
+## Commits tab
+
+Projects with a linked repository show a **Commits** tab next to Tasks. It reads the history live from GitHub through the same App: pick a branch, search, and expand a commit for its changed files and line counts. Every commit links to GitHub. It needs one more permission:
+
+- **Permissions → Repository permissions → Contents:** Read-only. Accept it under *Organization settings → GitHub Apps → Configure*. *Check sync* in project settings shows whether it's granted.
 
 ## Google Drive folder (content library)
 

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useParams, useSearchParams } from 'react-router';
-import { ExternalLink, FolderOpen, FolderX, LayoutGrid, ListTodo, Lock, MessagesSquare, Settings, Shapes, Users } from 'lucide-react';
+import { ExternalLink, FolderOpen, FolderX, GitCommitHorizontal, LayoutGrid, ListTodo, Lock, MessagesSquare, Settings, Shapes, Users } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { PROJECT_TYPES, projectHas } from '../lib/constants';
 import { driveFolderId, driveFolderUrl } from '../lib/drive';
@@ -13,12 +13,16 @@ import { GitHubIcon } from '../components/Icons';
 import ProjectSettingsModal from '../components/ProjectSettingsModal';
 import ContentLibrary from './ContentLibrary';
 import TaskBoard from './TaskBoard';
+import RepoCommits from './RepoCommits';
 
 // Projects with both a task board and a library show them as tabs; Tasks comes first and is the default.
 const SECTION_TABS = [
   { value: 'tasks', label: 'Tasks', icon: ListTodo },
   { value: 'library', label: 'Library', icon: LayoutGrid },
+  // The linked repository's history, read live from GitHub.
+  { value: 'commits', label: 'Commits', icon: GitCommitHorizontal },
 ];
+const hasSection = (project, value) => (value === 'commits' ? !!(project.repoFullName || project.repo) : projectHas(project, value));
 
 function ProjectTabs({ tabs, value, onChange }) {
   return (
@@ -63,7 +67,7 @@ export default function ProjectView({ tab = 'main' }) {
   const meta = PROJECT_TYPES[project.type] || PROJECT_TYPES.content;
   const Icon = meta.icon;
   const members = (project.members || []).map((id) => usersById[id]).filter((u) => u && !u.removed);
-  const tabs = SECTION_TABS.filter((t) => projectHas(project, t.value));
+  const tabs = SECTION_TABS.filter((t) => hasSection(project, t.value));
   const section = tabs.find((t) => t.value === searchParams.get('tab'))?.value || tabs[0]?.value || null;
   const hasChat = projectHas(project, 'chat');
   const folderId = projectHas(project, 'library') ? driveFolderId(project.driveFolder) : null;
@@ -122,6 +126,8 @@ export default function ProjectView({ tab = 'main' }) {
             <ContentLibrary key="library" project={project} />
           ) : section === 'tasks' ? (
             <TaskBoard key="tasks" project={project} />
+          ) : section === 'commits' ? (
+            <RepoCommits key="commits" project={project} />
           ) : hasChat ? (
             // A project with only a group chat shows the chat as its page.
             <div className="chat-page">{chat}</div>

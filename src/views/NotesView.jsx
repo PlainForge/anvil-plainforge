@@ -7,12 +7,14 @@ import { BackgroundColor, Color, FontSize, TextStyle } from '@tiptap/extension-t
 import TextAlign from '@tiptap/extension-text-align';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { Placeholder } from '@tiptap/extensions';
-import { ChevronLeft, FileX, NotebookPen, Plus, Trash2 } from 'lucide-react';
+import { ChevronLeft, FileX, NotebookPen, PanelLeftClose, PanelLeftOpen, Plus, Trash2 } from 'lucide-react';
 import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { useData, useUserLookup } from '../context/DataContext';
 import { useToast } from '../context/ToastContext';
 import { useDocSnapshot, useQuerySnapshot } from '../hooks/useFirestore';
+import { useMediaQuery } from '../hooks/useMediaQuery';
+import { useStoredToggle } from '../hooks/useStoredToggle';
 import { formatRelative } from '../lib/time';
 import ViewHeader from '../components/ViewHeader';
 import EmptyState, { CenterSpinner } from '../components/EmptyState';
@@ -41,6 +43,10 @@ export default function NotesView() {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
   const [projectFilter, setProjectFilter] = useState('all');
+  // Like the sidebar, the notes list folds into a slim rail (wide screens only; phones show one screen at a time).
+  const [collapsed, setCollapsed] = useStoredToggle('apf-notes-list-collapsed', false);
+  const wide = useMediaQuery('(min-width: 769px)');
+  const folded = collapsed && wide;
 
   // Only offer projects that some note links to.
   const linkedProjects = useMemo(() => {
@@ -74,9 +80,30 @@ export default function NotesView() {
     <div className={`view notes-view ${noteId ? 'has-note' : ''}`}>
       <ViewHeader icon={<span className="side-icon lg type-notes"><NotebookPen size={20} /></span>} title="Notes" subtitle="Ideas shared with everyone in the organization" actions={newButton} />
       <div className="notes-layout">
+        {folded ? (
+          <aside className="notes-list collapsed" aria-label="Notes">
+            <button className="btn-icon notes-expand" onClick={() => setCollapsed(false)} aria-label="Show notes list" data-tip="Show notes list" data-tip-pos="right">
+              <PanelLeftOpen size={17} />
+            </button>
+            <nav className="scroll-area notes-rail">
+              {visible.map((n) => (
+                <NavLink key={n.id} to={`/notes/${n.id}`} className="note-rail-item" aria-label={n.title || 'Untitled note'} data-tip={n.title || 'Untitled note'} data-tip-pos="right">
+                  {(n.title || '?').trim().charAt(0).toUpperCase() || '?'}
+                </NavLink>
+              ))}
+            </nav>
+          </aside>
+        ) : (
         <aside className="notes-list">
           <div className="notes-list-tools">
-            <SearchInput value={search} onChange={setSearch} placeholder="Search notes…" />
+            <div className="notes-search-row">
+              <SearchInput value={search} onChange={setSearch} placeholder="Search notes…" />
+              {wide && (
+                <button className="btn-icon sm" onClick={() => setCollapsed(true)} aria-label="Hide notes list" data-tip="Hide notes list">
+                  <PanelLeftClose size={17} />
+                </button>
+              )}
+            </div>
             <Segmented
               size="sm"
               value={filter}
@@ -131,6 +158,7 @@ export default function NotesView() {
             )}
           </div>
         </aside>
+        )}
         <section className="note-pane">
           {noteId ? (
             <NotePane key={noteId} noteId={noteId} />

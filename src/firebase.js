@@ -48,6 +48,8 @@ export const callables = {
   clearTasks: httpsCallable(functions, 'clearTasks'),
   syncRepoIssues: httpsCallable(functions, 'syncRepoIssues'),
   githubSyncStatus: httpsCallable(functions, 'githubSyncStatus'),
+  listRepoCommits: httpsCallable(functions, 'listRepoCommits'),
+  getRepoCommit: httpsCallable(functions, 'getRepoCommit'),
 };
 
 const region = env.VITE_FUNCTIONS_REGION || 'us-central1';

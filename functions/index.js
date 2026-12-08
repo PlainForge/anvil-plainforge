@@ -1056,6 +1056,12 @@ export const githubSyncStatus = onCall({ secrets: [GITHUB_APP_PRIVATE_KEY, GITHU
       );
       const subscribed = (inst.events || []).includes('issues');
       add('Subscribed to "Issues" events', subscribed, subscribed ? '' : 'In the App settings → Permissions & events → Subscribe to events, check "Issues" (and accept the change for the organization).');
+      const contents = inst.permissions?.contents;
+      add(
+        'Contents permission (read), for the Commits tab',
+        contents === 'read' || contents === 'write',
+        contents ? '' : 'Give the App the repository permission "Contents: Read-only", then accept it under Organization settings → GitHub Apps → Configure.',
+      );
       const projectsPerm = inst.permissions?.organization_projects;
       add(
         'Projects permission (read and write), for In progress sync',
@@ -1181,6 +1187,135 @@ export const syncRepoIssues = onCall({ secrets: [GITHUB_APP_PRIVATE_KEY] }, asyn
       throw new HttpsError('failed-precondition', 'The GitHub App cannot read issues of this repository. Give it the Issues permission.');
     }
     throw new HttpsError('unavailable', 'Could not reach GitHub. Try again.');
+  }
+});
+
+/* ───────────────────────── Repository commits ───────────────────────── */
+
+const COMMITS_PER_PAGE = 30;
+const COMMIT_CACHE_MS = 60 * 1000;
+const commitCache = new Map();
+const SHA_RE = /^[0-9a-f]{7,40}$/i;
+const validBranch = (b) => typeof b === 'string' && b.length > 0 && b.length <= 250 && !b.includes('..') && !/[\s~^:?*[\\]/.test(b);
+
+/** Small in-memory cache so switching tabs back and forth doesn't spend the App's rate limit. */
+async function cached(key, load) {
+  const hit = commitCache.get(key);
+  if (hit && Date.now() - hit.at < COMMIT_CACHE_MS) return hit.value;
+  const value = await load();
+  commitCache.set(key, { at: Date.now(), value });
+  if (commitCache.size > 200) commitCache.delete(commitCache.keys().next().value);
+  return value;
+}
+
+/** Project member + linked repo + installation token, or a readable error. */
+async function repoAccess(request) {
+  const caller = await getCaller(request);
+  const project = await getProjectFor(caller, request.data?.projectId);
+  const repo = repoNameOf(project);
+  if (!repo) throw new HttpsError('failed-precondition', 'This project has no GitHub repository linked.');
+  const token = await githubInstallationToken();
+  const [owner, name] = repo.split('/');
+  return { repo, token, base: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}` };
+}
+
+function commitsError(err, what) {
+  if (err instanceof HttpsError) throw err;
+  console.error(`${what} failed`, err);
+  if (err.status === 404 || err.status === 403) {
+    throw new HttpsError('failed-precondition', 'The GitHub App cannot read this repository’s code. Give it the "Contents: Read-only" permission and accept it for the organization.');
+  }
+  throw new HttpsError('unavailable', 'Could not reach GitHub. Try again.');
+}
+
+function commitSummary(c, logins) {
+  const message = c.commit?.message || '';
+  const [title, ...rest] = message.split('\n');
+  const login = c.author?.login || null;
+  return {
+    sha: c.sha,
+    url: c.html_url,
+    title: title.trim(),
+    body: rest.join('\n').trim().slice(0, 4000),
+    authorName: c.commit?.author?.name || login || 'Unknown',
+    authorLogin: login,
+    authorAvatar: c.author?.avatar_url || null,
+    authorUid: (login && logins.get(login.toLowerCase())) || null,
+    committerName: c.commit?.committer?.name || null,
+    date: c.commit?.author?.date || c.commit?.committer?.date || null,
+    committedAt: c.commit?.committer?.date || null,
+    parents: c.parents?.length || 0,
+    verified: c.commit?.verification?.verified === true,
+    comments: c.commit?.comment_count || 0,
+  };
+}
+
+/** One page of the linked repository's commits (newest first), with its branches. Any project member. */
+export const listRepoCommits = onCall({ secrets: [GITHUB_APP_PRIVATE_KEY] }, async (request) => {
+  const { repo, token, base } = await repoAccess(request);
+  const page = Math.min(Math.max(Number.parseInt(request.data?.page, 10) || 1, 1), 100);
+  const wanted = request.data?.branch;
+  if (wanted !== undefined && wanted !== null && !validBranch(wanted)) throw new HttpsError('invalid-argument', 'Unknown branch.');
+  const fresh = request.data?.refresh === true;
+  try {
+    const load = async () => {
+      const info = await githubJson(base, token);
+      const branchList = await githubJson(`${base}/branches?per_page=100`, token).catch(() => []);
+      return { defaultBranch: info.default_branch, branches: (branchList || []).map((b) => b.name), private: info.private === true };
+    };
+    if (fresh) commitCache.delete(`repo:${repo}`);
+    const meta = await cached(`repo:${repo}`, load);
+    const branch = wanted || meta.defaultBranch;
+    const key = `commits:${repo}:${branch}:${page}`;
+    if (fresh) commitCache.delete(key);
+    const list = await cached(key, async () => {
+      try {
+        return await githubJson(`${base}/commits?sha=${encodeURIComponent(branch)}&per_page=${COMMITS_PER_PAGE}&page=${page}`, token);
+      } catch (err) {
+        if (err.status === 409) return []; // empty repository
+        if (err.status === 404 && wanted) throw new HttpsError('not-found', `Branch "${branch}" was not found.`);
+        throw err;
+      }
+    });
+    const logins = await usersByLogin();
+    return {
+      repo,
+      branch,
+      defaultBranch: meta.defaultBranch,
+      branches: meta.branches.includes(branch) ? meta.branches : [branch, ...meta.branches],
+      commits: list.map((c) => commitSummary(c, logins)),
+      hasMore: list.length === COMMITS_PER_PAGE,
+      page,
+    };
+  } catch (err) {
+    return commitsError(err, 'listRepoCommits');
+  }
+});
+
+/** Changed files and line counts of one commit of the linked repository. Any project member. */
+export const getRepoCommit = onCall({ secrets: [GITHUB_APP_PRIVATE_KEY] }, async (request) => {
+  const sha = request.data?.sha;
+  if (typeof sha !== 'string' || !SHA_RE.test(sha)) throw new HttpsError('invalid-argument', 'Unknown commit.');
+  const { repo, token, base } = await repoAccess(request);
+  try {
+    const c = await cached(`commit:${repo}:${sha}`, () => githubJson(`${base}/commits/${sha}`, token));
+    const files = c.files || [];
+    return {
+      sha: c.sha,
+      stats: { additions: c.stats?.additions || 0, deletions: c.stats?.deletions || 0, total: c.stats?.total || 0 },
+      fileCount: files.length,
+      files: files.slice(0, 100).map((f) => ({
+        name: f.filename,
+        previous: f.previous_filename || null,
+        status: f.status,
+        additions: f.additions || 0,
+        deletions: f.deletions || 0,
+        url: f.blob_url || null,
+      })),
+    };
+  } catch (err) {
+    if (err.status === 422 || err.status === 404) throw new HttpsError('not-found', 'Commit not found.');
+    return commitsError(err, 'getRepoCommit');
   }
 });
 
