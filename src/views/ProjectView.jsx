@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useParams, useSearchParams } from 'react-router';
-import { ExternalLink, FolderOpen, FolderX, GitCommitHorizontal, LayoutGrid, ListTodo, Lock, MessagesSquare, Settings, Shapes, Users } from 'lucide-react';
+import { ExternalLink, FolderOpen, FolderX, GitCommitHorizontal, LayoutGrid, Workflow, ListTodo, Lock, MessagesSquare, Settings, Shapes, Users } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { PROJECT_TYPES, projectHas } from '../lib/constants';
 import { driveFolderId, driveFolderUrl } from '../lib/drive';
@@ -14,6 +14,7 @@ import ProjectSettingsModal from '../components/ProjectSettingsModal';
 import ContentLibrary from './ContentLibrary';
 import TaskBoard from './TaskBoard';
 import RepoCommits from './RepoCommits';
+import RepoActions from './RepoActions';
 
 // Projects with both a task board and a library show them as tabs; Tasks comes first and is the default.
 const SECTION_TABS = [
@@ -21,8 +22,10 @@ const SECTION_TABS = [
   { value: 'library', label: 'Library', icon: LayoutGrid },
   // The linked repository's history, read live from GitHub.
   { value: 'commits', label: 'Commits', icon: GitCommitHorizontal },
+  // Its GitHub Actions workflows: live runs, jobs and steps, and running them by hand.
+  { value: 'actions', label: 'Actions', icon: Workflow },
 ];
-const hasSection = (project, value) => (value === 'commits' ? !!(project.repoFullName || project.repo) : projectHas(project, value));
+const hasSection = (project, value) => (value === 'commits' || value === 'actions' ? !!(project.repoFullName || project.repo) : projectHas(project, value));
 
 function ProjectTabs({ tabs, value, onChange }) {
   return (
@@ -128,6 +131,8 @@ export default function ProjectView({ tab = 'main' }) {
             <TaskBoard key="tasks" project={project} />
           ) : section === 'commits' ? (
             <RepoCommits key="commits" project={project} />
+          ) : section === 'actions' ? (
+            <RepoActions key="actions" project={project} />
           ) : hasChat ? (
             // A project with only a group chat shows the chat as its page.
             <div className="chat-page">{chat}</div>

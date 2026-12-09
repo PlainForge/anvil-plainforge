@@ -324,6 +324,16 @@ describe('cloud functions', () => {
     await assert.rejects(jo.call('getRepoCommit', { projectId: 'p-shorts', sha: 'not a sha' }), (e) => /invalid-argument/.test(e.code));
     await assert.rejects(jo.call('listRepoCommits', { projectId: 'p-shorts', branch: '../x' }), (e) => /failed-precondition|invalid-argument/.test(e.code));
   });
+  test('Actions are only for project members with a linked repository, with checked arguments', async () => {
+    await assert.rejects(ty.call('listActions', { projectId: 'p-shorts' }), (e) => /permission-denied/.test(e.code));
+    await assert.rejects(ty.call('runWorkflow', { projectId: 'p-shorts', workflowId: 1, ref: 'main' }), (e) => /permission-denied/.test(e.code));
+    await assert.rejects(jo.call('listActions', { projectId: 'p-shorts' }), (e) => /failed-precondition/.test(e.code)); // no repository
+    await assert.rejects(jo.call('listActions', { projectId: 'p-shorts', status: 'nope' }), (e) => /invalid-argument/.test(e.code));
+    await assert.rejects(jo.call('runWorkflow', { projectId: 'p-shorts', workflowId: 1, ref: '../main' }), (e) => /invalid-argument/.test(e.code));
+    await assert.rejects(jo.call('runWorkflow', { projectId: 'p-shorts', workflowId: 1, ref: 'main', inputs: { 'bad key!': 'x' } }), (e) => /invalid-argument/.test(e.code));
+    await assert.rejects(jo.call('controlWorkflowRun', { projectId: 'p-shorts', runId: 5, action: 'delete' }), (e) => /invalid-argument/.test(e.code));
+    await assert.rejects(jo.call('getJobLog', { projectId: 'p-shorts', jobId: -1 }), (e) => /invalid-argument/.test(e.code));
+  });
   test('only managers can run the GitHub sync check', () => denied(jo.call('githubSyncStatus', { projectId: 'p-obby' })));
   test('the GitHub webhook rejects unsigned requests', async () => {
     const res = await fetch(`http://127.0.0.1:5001/${PROJECT}/${REGION}/githubWebhook`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-github-event': 'issues' }, body: '{}' });

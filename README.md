@@ -9,6 +9,7 @@ Project hub for the organization. Built with React (Vite) and Firebase. Sign-in 
 - **Task board:** select tasks to move or delete them together. Owners and co-owners can clear tasks in bulk (by column, by age, or all).
 - **Automation:** marking a video or image as posted completes the tasks that link it (and un-posting puts them back). A linked GitHub repository's issues become tasks and stay in sync.
 - **Commits:** projects with a linked repository have a Commits tab: the repository's history by branch, with each commit's title, description, author, changed files and a link to it on GitHub.
+- **Actions:** projects with a linked repository have an Actions tab: the repository's GitHub Actions runs grouped by workflow, live progress of running jobs and steps, job logs, and running, re-running or cancelling workflows.
 - **Roles:** Owner, Co-Owner, Contributor
 - **Members list:** shows who is online
 - **Appearance:** light, dark, or device theme
@@ -191,6 +192,18 @@ When a repository is linked to a project, its open issues are imported once, wit
 Projects with a linked repository show a **Commits** tab next to Tasks. It reads the history live from GitHub through the same App: pick a branch, search, and expand a commit for its changed files and line counts. Every commit links to GitHub. It needs one more permission:
 
 - **Permissions → Repository permissions → Contents:** Read-only. Accept it under *Organization settings → GitHub Apps → Configure*. *Check sync* in project settings shows whether it's granted.
+
+## Actions tab
+
+Projects with a linked repository also show an **Actions** tab with the repository's GitHub Actions:
+
+- **Left:** runs grouped by workflow (each group collapses), with search and filters by workflow and status. Running workflows are marked live.
+- **Right:** the focused run, with its trigger, branch, commit, duration, jobs and their steps, and artifacts. A run that starts takes the right side by itself, and updates every few seconds while it runs. Finished jobs show their log.
+- **Run workflow** starts any workflow that has a `workflow_dispatch` trigger, on a chosen branch, with the workflow's inputs. Runs can also be re-run (all jobs or only the failed ones) or cancelled. Any member of the project can do this. GitHub shows the App as the actor, and Anvil shows who started the run.
+
+It needs one more App permission:
+
+- **Permissions → Repository permissions → Actions:** Read and write (read-only is enough to watch runs). Accept it under *Organization settings → GitHub Apps → Configure*. Reading the inputs of a workflow uses the **Contents** permission from the Commits tab.
 
 ## Google Drive folder (content library)
 

@@ -50,6 +50,11 @@ export const callables = {
   githubSyncStatus: httpsCallable(functions, 'githubSyncStatus'),
   listRepoCommits: httpsCallable(functions, 'listRepoCommits'),
   getRepoCommit: httpsCallable(functions, 'getRepoCommit'),
+  listActions: httpsCallable(functions, 'listActions'),
+  getWorkflowRun: httpsCallable(functions, 'getWorkflowRun'),
+  getJobLog: httpsCallable(functions, 'getJobLog'),
+  runWorkflow: httpsCallable(functions, 'runWorkflow'),
+  controlWorkflowRun: httpsCallable(functions, 'controlWorkflowRun'),
 };
 
 const region = env.VITE_FUNCTIONS_REGION || 'us-central1';

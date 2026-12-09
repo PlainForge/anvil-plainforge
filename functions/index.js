@@ -4,6 +4,7 @@ import { defineSecret, defineString } from 'firebase-functions/params';
 import { createHmac, createSign, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { GoogleAuth } from 'google-auth-library';
+import { parse as parseYaml } from 'yaml';
 import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
@@ -241,9 +242,15 @@ async function githubJson(path, token, init = {}) {
   if (!res.ok) {
     const err = new Error(`GitHub ${init.method || 'GET'} ${path} failed with ${res.status}`);
     err.status = res.status;
+    err.ghMessage = await res
+      .json()
+      .then((b) => b?.message || '')
+      .catch(() => '');
     throw err;
   }
-  return res.status === 204 ? null : res.json();
+  if (res.status === 204) return null;
+  const text = await res.text();
+  return text ? JSON.parse(text) : null;
 }
 
 /** The GitHub App's id and private key, or a failed-precondition error when they aren't set up. */
@@ -1134,6 +1141,12 @@ export const githubSyncStatus = onCall({ secrets: [GITHUB_APP_PRIVATE_KEY, GITHU
       );
       const subscribed = (inst.events || []).includes('issues');
       add('Subscribed to "Issues" events', subscribed, subscribed ? '' : 'In the App settings → Permissions & events → Subscribe to events, check "Issues" (and accept the change for the organization).');
+      const actionsPerm = inst.permissions?.actions;
+      add(
+        'Actions permission (read and write), for the Actions tab',
+        actionsPerm === 'write',
+        actionsPerm === 'write' ? '' : actionsPerm ? `The installation only has "${actionsPerm}": runs can be watched but not started. Set "Actions: Read and write" and accept it under Configure.` : 'Give the App the repository permission "Actions: Read and write", then accept it under Organization settings → GitHub Apps → Configure.',
+      );
       const contents = inst.permissions?.contents;
       add(
         'Contents permission (read), for the Commits tab',
@@ -1291,9 +1304,9 @@ const SHA_RE = /^[0-9a-f]{7,40}$/i;
 const validBranch = (b) => typeof b === 'string' && b.length > 0 && b.length <= 250 && !b.includes('..') && !/[\s~^:?*[\\]/.test(b);
 
 /** Small in-memory cache so switching tabs back and forth doesn't spend the App's rate limit. */
-async function cached(key, load) {
+async function cached(key, load, ttl = COMMIT_CACHE_MS) {
   const hit = commitCache.get(key);
-  if (hit && Date.now() - hit.at < COMMIT_CACHE_MS) return hit.value;
+  if (hit && Date.now() - hit.at < ttl) return hit.value;
   const value = await load();
   commitCache.set(key, { at: Date.now(), value });
   if (commitCache.size > 200) commitCache.delete(commitCache.keys().next().value);
@@ -1308,7 +1321,7 @@ async function repoAccess(request) {
   if (!repo) throw new HttpsError('failed-precondition', 'This project has no GitHub repository linked.');
   const token = await githubInstallationToken();
   const [owner, name] = repo.split('/');
-  return { repo, token, base: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}` };
+  return { caller, project, repo, token, base: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}` };
 }
 
 function commitsError(err, what) {
@@ -1408,6 +1421,293 @@ export const getRepoCommit = onCall({ secrets: [GITHUB_APP_PRIVATE_KEY] }, async
   } catch (err) {
     if (err.status === 422 || err.status === 404) throw new HttpsError('not-found', 'Commit not found.');
     return commitsError(err, 'getRepoCommit');
+  }
+});
+
+/* ───────────────────────── GitHub Actions ───────────────────────── */
+
+const ACTIVE_RUN = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
+const RUN_STATUS_FILTERS = new Set(['in_progress', 'queued', 'waiting', 'success', 'failure', 'cancelled', 'skipped', 'timed_out', 'action_required', 'neutral', 'completed']);
+const RUNS_PER_PAGE = 40;
+const LOG_TAIL_BYTES = 160 * 1024;
+
+function actionsError(err, what, write = false) {
+  if (err instanceof HttpsError) throw err;
+  console.error(`${what} failed`, err.status, err.ghMessage || err.message);
+  if (err.status === 403 || (err.status === 404 && !write)) {
+    throw new HttpsError(
+      'failed-precondition',
+      `The GitHub App cannot ${write ? 'run or change' : 'read'} this repository's workflows. Give it the repository permission "Actions: Read and write" and accept it for the organization.`,
+    );
+  }
+  if (err.status === 422 || err.status === 404) throw new HttpsError('failed-precondition', err.ghMessage || 'GitHub refused the request.');
+  if (err.status === 409) throw new HttpsError('failed-precondition', err.ghMessage || 'The run is not in a state that allows this.');
+  throw new HttpsError('unavailable', 'Could not reach GitHub. Try again.');
+}
+
+/** Default branch and branch names (shared with the Commits tab's cache). */
+function repoMeta(repo, token, base) {
+  return cached(`repo:${repo}`, async () => {
+    const info = await githubJson(base, token);
+    const branchList = await githubJson(`${base}/branches?per_page=100`, token).catch(() => []);
+    return { defaultBranch: info.default_branch, branches: (branchList || []).map((b) => b.name), private: info.private === true };
+  });
+}
+
+/** `on:` of a workflow file → whether it can be run by hand, and its inputs. */
+function dispatchInfo(yamlText) {
+  let doc;
+  try {
+    doc = parseYaml(yamlText);
+  } catch {
+    return { dispatch: false, inputs: [] };
+  }
+  // YAML 1.1 parsers read a bare `on` key as true; the yaml package keeps it as "on".
+  const on = doc?.on ?? doc?.true;
+  const has = typeof on === 'string' ? on === 'workflow_dispatch' : Array.isArray(on) ? on.includes('workflow_dispatch') : on && typeof on === 'object' && 'workflow_dispatch' in on;
+  if (!has) return { dispatch: false, inputs: [] };
+  const raw = (on && typeof on === 'object' && !Array.isArray(on) && on.workflow_dispatch?.inputs) || {};
+  const inputs = Object.entries(raw)
+    .slice(0, 25)
+    .map(([key, def]) => ({
+      key,
+      description: String(def?.description || '').slice(0, 300),
+      type: ['boolean', 'choice', 'number', 'environment'].includes(def?.type) ? def.type : 'string',
+      required: def?.required === true,
+      default: def?.default === undefined || def?.default === null ? '' : String(def.default).slice(0, 1000),
+      options: Array.isArray(def?.options) ? def.options.slice(0, 100).map(String) : [],
+    }));
+  return { dispatch: true, inputs };
+}
+
+/** The repository's workflows, with what's needed to run each by hand (file read through Contents). */
+function repoWorkflows(repo, token, base, defaultBranch) {
+  return cached(
+    `workflows:${repo}`,
+    async () => {
+      const data = await githubJson(`${base}/actions/workflows?per_page=100`, token);
+      const list = (data?.workflows || []).slice(0, 60);
+      return Promise.all(
+        list.map(async (w) => {
+          let info = { dispatch: false, inputs: [] };
+          if (w.state === 'active' && w.path?.startsWith('.github/workflows/')) {
+            try {
+              const file = await githubJson(`${base}/contents/${w.path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(defaultBranch)}`, token);
+              if (file?.content) info = dispatchInfo(Buffer.from(file.content, 'base64').toString('utf8'));
+            } catch {
+              /* unreadable file: listed, but not runnable from the app */
+            }
+          }
+          return { id: w.id, name: w.name, path: w.path, state: w.state, url: w.html_url, badge: w.badge_url, ...info };
+        }),
+      );
+    },
+    3 * 60 * 1000,
+  );
+}
+
+function runSummary(r, logins, dispatches) {
+  const login = r.actor?.login || null;
+  const trigger = r.triggering_actor?.login || login;
+  let startedBy = null;
+  if (r.event === 'workflow_dispatch' && /\[bot\]$/.test(trigger || '')) {
+    const created = Date.parse(r.created_at);
+    const d = dispatches.find((x) => x.workflowId === r.workflow_id && created >= x.at - 10_000 && created <= x.at + 180_000);
+    startedBy = d?.uid || null;
+  }
+  return {
+    id: r.id,
+    workflowId: r.workflow_id,
+    name: r.name,
+    title: r.display_title || r.head_commit?.message?.split('\n')[0] || r.name,
+    status: r.status,
+    conclusion: r.conclusion,
+    active: ACTIVE_RUN.has(r.status),
+    event: r.event,
+    branch: r.head_branch,
+    sha: r.head_sha,
+    runNumber: r.run_number,
+    attempt: r.run_attempt || 1,
+    actorLogin: trigger,
+    actorAvatar: r.triggering_actor?.avatar_url || r.actor?.avatar_url || null,
+    actorUid: startedBy || (trigger && logins.get(trigger.toLowerCase())) || null,
+    viaApp: !!startedBy,
+    createdAt: r.created_at,
+    startedAt: r.run_started_at || r.created_at,
+    updatedAt: r.updated_at,
+    url: r.html_url,
+    commitMessage: r.head_commit?.message || '',
+    commitAuthor: r.head_commit?.author?.name || null,
+    pullRequests: (r.pull_requests || []).map((p) => p.number),
+  };
+}
+
+async function recentDispatches(projectRef) {
+  const snap = await projectRef.collection('actionDispatches').orderBy('at', 'desc').limit(30).get();
+  return snap.docs.map((d) => ({ uid: d.data().uid, workflowId: d.data().workflowId, at: d.data().at?.toMillis?.() || 0 }));
+}
+
+/** Workflows and recent runs of the linked repository. Any project member. */
+export const listActions = onCall({ secrets: [GITHUB_APP_PRIVATE_KEY] }, async (request) => {
+  const page = Math.min(Math.max(Number.parseInt(request.data?.page, 10) || 1, 1), 50);
+  const workflowId = request.data?.workflowId == null ? null : Number(request.data.workflowId);
+  if (workflowId !== null && !Number.isSafeInteger(workflowId)) throw new HttpsError('invalid-argument', 'Unknown workflow.');
+  const status = request.data?.status || null;
+  if (status && !RUN_STATUS_FILTERS.has(status)) throw new HttpsError('invalid-argument', 'Unknown status.');
+  const { project, repo, token, base } = await repoAccess(request);
+  try {
+    if (request.data?.refresh === true) {
+      commitCache.delete(`workflows:${repo}`);
+      commitCache.delete(`repo:${repo}`);
+    }
+    const meta = await repoMeta(repo, token, base);
+    const [workflows, runs, logins, dispatches] = await Promise.all([
+      repoWorkflows(repo, token, base, meta.defaultBranch),
+      cached(
+        `runs:${repo}:${workflowId}:${status}:${page}`,
+        () =>
+          githubJson(
+            `${base}/actions${workflowId ? `/workflows/${workflowId}` : ''}/runs?per_page=${RUNS_PER_PAGE}&page=${page}${status ? `&status=${status}` : ''}`,
+            token,
+          ),
+        4000,
+      ),
+      usersByLogin(),
+      recentDispatches(project.ref),
+    ]);
+    const list = runs?.workflow_runs || [];
+    return {
+      repo,
+      defaultBranch: meta.defaultBranch,
+      branches: meta.branches,
+      workflows,
+      runs: list.map((r) => runSummary(r, logins, dispatches)),
+      total: runs?.total_count || 0,
+      hasMore: page * RUNS_PER_PAGE < (runs?.total_count || 0),
+      page,
+    };
+  } catch (err) {
+    return actionsError(err, 'listActions');
+  }
+});
+
+const runIdOf = (v) => {
+  const id = Number(v);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new HttpsError('invalid-argument', 'Unknown run.');
+  return id;
+};
+
+/** One run with its jobs, their steps and the run's artifacts. Any project member. */
+export const getWorkflowRun = onCall({ secrets: [GITHUB_APP_PRIVATE_KEY] }, async (request) => {
+  const runId = runIdOf(request.data?.runId);
+  const { project, repo, token, base } = await repoAccess(request);
+  try {
+    const [run, jobs, logins, dispatches] = await Promise.all([
+      cached(`run:${repo}:${runId}`, () => githubJson(`${base}/actions/runs/${runId}`, token), 3000),
+      cached(`jobs:${repo}:${runId}`, () => githubJson(`${base}/actions/runs/${runId}/jobs?per_page=100&filter=latest`, token), 3000),
+      usersByLogin(),
+      recentDispatches(project.ref),
+    ]);
+    const done = run.status === 'completed';
+    const artifacts = done ? await cached(`artifacts:${repo}:${runId}`, () => githubJson(`${base}/actions/runs/${runId}/artifacts?per_page=50`, token).catch(() => null)) : null;
+    return {
+      run: runSummary(run, logins, dispatches),
+      jobs: (jobs?.jobs || []).map((j) => ({
+        id: j.id,
+        name: j.name,
+        status: j.status,
+        conclusion: j.conclusion,
+        startedAt: j.started_at,
+        completedAt: j.completed_at,
+        url: j.html_url,
+        runner: j.runner_name || null,
+        labels: j.labels || [],
+        steps: (j.steps || []).map((st) => ({ number: st.number, name: st.name, status: st.status, conclusion: st.conclusion, startedAt: st.started_at, completedAt: st.completed_at })),
+      })),
+      artifacts: (artifacts?.artifacts || []).map((a) => ({ id: a.id, name: a.name, size: a.size_in_bytes, expired: a.expired })),
+    };
+  } catch (err) {
+    return actionsError(err, 'getWorkflowRun');
+  }
+});
+
+/** The end of a finished job's log. Any project member. */
+export const getJobLog = onCall({ secrets: [GITHUB_APP_PRIVATE_KEY], memory: '512MiB' }, async (request) => {
+  const jobId = runIdOf(request.data?.jobId);
+  const { repo, token, base } = await repoAccess(request);
+  try {
+    return await cached(
+      `log:${repo}:${jobId}`,
+      async () => {
+        const res = await fetch(`https://api.github.com${base}/actions/jobs/${jobId}/logs`, {
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'anvil-plainforge-app' },
+        });
+        if (res.status === 404 || res.status === 410) return { available: false, text: '', truncated: false };
+        if (!res.ok) {
+          const err = new Error(`job log ${res.status}`);
+          err.status = res.status;
+          throw err;
+        }
+        const buf = Buffer.from(await res.arrayBuffer());
+        const truncated = buf.length > LOG_TAIL_BYTES;
+        let text = buf.subarray(Math.max(0, buf.length - LOG_TAIL_BYTES)).toString('utf8');
+        if (truncated) text = text.slice(text.indexOf('\n') + 1);
+        return { available: true, text, truncated };
+      },
+      5 * 60 * 1000,
+    );
+  } catch (err) {
+    return actionsError(err, 'getJobLog');
+  }
+});
+
+const cleanInputs = (raw) => {
+  if (raw == null) return {};
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new HttpsError('invalid-argument', 'Inputs must be an object.');
+  const out = {};
+  for (const [k, v] of Object.entries(raw).slice(0, 25)) {
+    if (!/^[\w-]{1,100}$/.test(k)) throw new HttpsError('invalid-argument', `Bad input name "${k}".`);
+    if (!['string', 'boolean', 'number'].includes(typeof v)) throw new HttpsError('invalid-argument', `Bad value for "${k}".`);
+    out[k] = String(v).slice(0, 1000);
+  }
+  return out;
+};
+
+/** Starts a workflow that has `workflow_dispatch`. Any project member. */
+export const runWorkflow = onCall({ secrets: [GITHUB_APP_PRIVATE_KEY] }, async (request) => {
+  const workflowId = Number(request.data?.workflowId);
+  if (!Number.isSafeInteger(workflowId) || workflowId <= 0) throw new HttpsError('invalid-argument', 'Unknown workflow.');
+  const ref = request.data?.ref;
+  if (!validBranch(ref)) throw new HttpsError('invalid-argument', 'Pick a branch.');
+  const inputs = cleanInputs(request.data?.inputs);
+  const { caller, project, repo, token, base } = await repoAccess(request);
+  try {
+    const meta = await repoMeta(repo, token, base);
+    const workflow = (await repoWorkflows(repo, token, base, meta.defaultBranch)).find((w) => w.id === workflowId);
+    if (!workflow) throw new HttpsError('not-found', 'Workflow not found.');
+    if (!workflow.dispatch) throw new HttpsError('failed-precondition', `"${workflow.name}" can't be run by hand: it has no workflow_dispatch trigger.`);
+    await githubJson(`${base}/actions/workflows/${workflowId}/dispatches`, token, { method: 'POST', body: { ref, inputs } });
+    await project.ref.collection('actionDispatches').add({ uid: caller.uid, workflowId, ref, at: FieldValue.serverTimestamp() });
+    for (const k of commitCache.keys()) if (k.startsWith(`runs:${repo}:`)) commitCache.delete(k);
+    return { ok: true };
+  } catch (err) {
+    return actionsError(err, 'runWorkflow', true);
+  }
+});
+
+/** Re-runs a finished run (all jobs, or only the failed ones), or cancels an active one. Any project member. */
+export const controlWorkflowRun = onCall({ secrets: [GITHUB_APP_PRIVATE_KEY] }, async (request) => {
+  const runId = runIdOf(request.data?.runId);
+  const action = request.data?.action;
+  const paths = { rerun: 'rerun', rerunFailed: 'rerun-failed-jobs', cancel: 'cancel' };
+  if (!paths[action]) throw new HttpsError('invalid-argument', 'Unknown action.');
+  const { repo, token, base } = await repoAccess(request);
+  try {
+    await githubJson(`${base}/actions/runs/${runId}/${paths[action]}`, token, { method: 'POST' });
+    for (const k of commitCache.keys()) if (k.startsWith(`runs:${repo}:`) || k === `run:${repo}:${runId}` || k === `jobs:${repo}:${runId}`) commitCache.delete(k);
+    return { ok: true };
+  } catch (err) {
+    return actionsError(err, 'controlWorkflowRun', true);
   }
 });
 
