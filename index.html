@@ -2,6 +2,18 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <script>
+      // One address for the app: Firebase's built-in addresses (*.web.app, *.firebaseapp.com) and the old
+      // app.plain-forge.com send visitors to the canonical domain, keeping the path. Local dev is untouched.
+      (function () {
+        var canonical = '%VITE_FIREBASE_AUTH_DOMAIN%';
+        var h = location.hostname;
+        if (!canonical || canonical.indexOf('%') !== -1 || h === canonical) return;
+        if (/\.(web\.app|firebaseapp\.com)$/.test(h) || h === 'app.plain-forge.com') {
+          location.replace('https://' + canonical + location.pathname + location.search + location.hash);
+        }
+      })();
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
     <title>Anvil</title>
     <meta name="description" content="Project hub for Plainforge" />

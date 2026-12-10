@@ -10,14 +10,14 @@ import { getFunctions, connectFunctionsEmulator, httpsCallable } from 'firebase/
 
 const env = import.meta.env;
 
-// The auth domain should be the domain the app is served from (anvil-plainforge.web.app on
-// Firebase Hosting). Same-origin auth is what makes redirect sign-in work in iOS home-screen
+// The auth domain should be the domain the app is served from (anvil.plain-forge.com, the only
+// address of the app; index.html sends Firebase's built-in addresses there). Same-origin auth is what makes redirect sign-in work in iOS home-screen
 // (standalone) mode with Safari's storage partitioning. It must also match the host of the
 // GitHub OAuth App's callback URL: https://<authDomain>/__/auth/handler
 
 const firebaseConfig = {
   apiKey: env.VITE_FIREBASE_API_KEY,
-  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || 'anvil-plainforge.web.app',
+  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || 'anvil.plain-forge.com',
   projectId: env.VITE_FIREBASE_PROJECT_ID || 'anvil-plainforge',
   storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET,
   messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID,

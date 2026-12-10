@@ -46,8 +46,8 @@ Removing a user (or approving their leave request) flags their profile as `remov
 
 Create the OAuth App under the **organization**: *Organization settings → Developer settings → OAuth Apps → New*.
 
-- Homepage URL: `https://anvil-plainforge.web.app`
-- Authorization callback URL: `https://anvil-plainforge.web.app/__/auth/handler`
+- Homepage URL: `https://anvil.plain-forge.com`
+- Authorization callback URL: `https://anvil.plain-forge.com/__/auth/handler`
 
 Paste its Client ID and a new client secret into Firebase's GitHub provider.
 
@@ -86,7 +86,7 @@ When creating or editing a Roblox game or Web application project, Owners and Co
 
 1. **Create the app.** Go to *Organization settings → Developer settings → GitHub Apps → New GitHub App*.
    - GitHub App name: e.g. `PlainForge Hub` (must be unique on GitHub)
-   - Homepage URL: `https://anvil-plainforge.web.app`
+   - Homepage URL: `https://anvil.plain-forge.com`
    - **Webhook:** uncheck *Active*
    - **Repository permissions → Metadata:** Read-only (this is the default; leave every other permission at *No access*)
    - Where can this GitHub App be installed: *Only on this account*

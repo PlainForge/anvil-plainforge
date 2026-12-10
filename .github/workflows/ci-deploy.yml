@@ -72,7 +72,7 @@ jobs:
     # Add required reviewers to this environment in GitHub if deploys should wait for approval.
     environment:
       name: production
-      url: https://anvil-plainforge.web.app
+      url: https://anvil.plain-forge.com
     # Deploys run one at a time, in order; a running deploy is never cancelled halfway.
     concurrency:
       group: deploy-production
