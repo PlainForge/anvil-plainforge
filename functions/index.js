@@ -1711,6 +1711,48 @@ export const controlWorkflowRun = onCall({ secrets: [GITHUB_APP_PRIVATE_KEY] }, 
   }
 });
 
+/* ───────────────────────── Task numbers ─────────────────────────
+ * Tasks made in the app get a 5-digit number (#10001, #10002, …), unique across all projects so a
+ * link in a direct message is never ambiguous. Tasks from GitHub issues keep their issue number.
+ * `number` is written only here; numbers are never reused.
+ */
+
+const FIRST_TASK_NUMBER = 10001;
+
+/** Numbers the given tasks in order, skipping GitHub tasks and ones that already have a number. */
+async function assignTaskNumbers(refs) {
+  let assigned = 0;
+  const counterRef = db.doc('system/taskCounter');
+  for (let i = 0; i < refs.length; i += 200) {
+    const chunk = refs.slice(i, i + 200);
+    assigned += await db.runTransaction(async (tx) => {
+      const [counter, ...snaps] = await tx.getAll(counterRef, ...chunk);
+      const todo = snaps.filter((s) => s.exists && !s.data().github && !s.data().number);
+      if (!todo.length) return 0;
+      const next = counter.data()?.next || FIRST_TASK_NUMBER;
+      todo.forEach((s, n) => tx.update(s.ref, { number: next + n }));
+      tx.set(counterRef, { next: next + todo.length });
+      return todo.length;
+    });
+  }
+  return assigned;
+}
+
+export const onTaskCreated = onDocumentCreated('projects/{pid}/tasks/{tid}', async (event) => {
+  if (!event.data || event.data.data().github) return;
+  await assignTaskNumbers([event.data.ref]);
+});
+
+/** Numbers a project's tasks that have none yet: ones made before numbers existed. Any project member. */
+export const numberTasks = onCall(async (request) => {
+  const project = await getProjectFor(await getCaller(request), request.data?.projectId);
+  const snap = await project.ref.collection('tasks').get();
+  const missing = snap.docs
+    .filter((d) => !d.data().github && !d.data().number)
+    .sort((a, b) => (a.data().createdAt?.toMillis?.() || 0) - (b.data().createdAt?.toMillis?.() || 0));
+  return { assigned: await assignTaskNumbers(missing.map((d) => d.ref)) };
+});
+
 /* ───────────────────────── Clearing tasks ───────────────────────── */
 
 /** Deletes the chosen tasks of a project, with their discussions (owners and co-owners). */

@@ -11,6 +11,7 @@ import { useToast } from '../context/ToastContext';
 import { useQuerySnapshot } from '../hooks/useFirestore';
 import { useCardDrag } from '../hooks/useCardDrag';
 import { PRIORITIES, TASK_STATUSES } from '../lib/constants';
+import { ensureTaskNumbers, taskTag } from '../lib/tasks';
 import { formatDate, toDate } from '../lib/time';
 import SearchInput from '../components/SearchInput';
 import EmptyState, { CenterSpinner } from '../components/EmptyState';
@@ -46,6 +47,11 @@ export function GitHubChip({ task, link = true }) {
       {body}
     </span>
   );
+}
+
+/** The task's #id, used to link it in chats. GitHub tasks show their issue number (GitHubChip) instead. */
+export function TaskNumber({ task }) {
+  return task.number && !task.github ? <span className="task-number">#{task.number}</span> : null;
 }
 
 export const priorityOptions = Object.entries(PRIORITIES)
@@ -131,6 +137,7 @@ function TaskCardBody({ task, lookup, selecting, picked }) {
       </div>
       {task.description && <p className="task-desc">{task.description}</p>}
       <div className="task-foot">
+        <TaskNumber task={task} />
         <PriorityChip priority={task.priority} />
         <GitHubChip task={task} />
         <DueChip due={task.dueDate} done={task.status === 'done'} />
@@ -232,6 +239,7 @@ function ListView({ columns, dnd, canMove, open, lookup, moveTo, selecting, pick
                         {t.description && <p className="task-row-desc">{t.description}</p>}
                       </div>
                       <div className="task-row-meta">
+                        <TaskNumber task={t} />
                         <PriorityChip priority={t.priority} />
                         <GitHubChip task={t} />
                         <DueChip due={t.dueDate} done={t.status === 'done'} />
@@ -279,6 +287,8 @@ export default function TaskBoard({ project }) {
   const [busy, setBusy] = useState(false);
   const [clearing, setClearing] = useState(false);
 
+  useEffect(() => ensureTaskNumbers(project.id, tasks), [project.id, tasks]);
+
   // Everyone who can be filtered on: project members plus anyone already assigned (e.g. co-owners).
   const assigneeUsers = useMemo(() => {
     const ids = new Set([...(project.members || []), ...tasks.flatMap((t) => t.assignees || [])]);
@@ -297,7 +307,7 @@ export default function TaskBoard({ project }) {
       if (!['all', 'me', 'none'].includes(filters.assignee) && !t.assignees?.includes(filters.assignee)) return false;
       if (filters.priority !== 'all' && (t.priority || 'medium') !== filters.priority) return false;
       if (!q) return true;
-      return [t.title, t.description, ...(t.assignees || []).map((a) => lookup(a).displayName)].some((s) => s?.toLowerCase().includes(q));
+      return [t.title, t.description, taskTag(t), ...(t.assignees || []).map((a) => lookup(a).displayName)].some((s) => s?.toLowerCase().includes(q));
     });
     const sorted = [...filtered].sort(
       (a, b) => (PRIORITIES[b.priority || 'medium'].weight - PRIORITIES[a.priority || 'medium'].weight) || (a.dueDate || '9999').localeCompare(b.dueDate || '9999'),

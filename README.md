@@ -6,6 +6,7 @@ Project hub for the organization. Built with React (Vite) and Firebase. Sign-in 
 - **Per project:** a group chat. Every video, image and task has its own discussion thread.
 - **Overview** (the landing page): a calendar of every task with a due date, tracked tasks, notifications, and who's online
 - **Mentions and direct messages:** tag people with `@name` in any chat; message anyone from their profile. Both show up as notifications.
+- **Task links:** every task has a 5-digit ID (`#10001`), unique across projects; tasks from GitHub keep their issue number instead. Type `#` in any chat to link a task (in direct messages, GitHub tasks are written `repo#12`). Clicking the link shows the task's details.
 - **Task board:** select tasks to move or delete them together. Owners and co-owners can clear tasks in bulk (by column, by age, or all).
 - **Automation:** marking a video or image as posted completes the tasks that link it (and un-posting puts them back). A linked GitHub repository's issues become tasks and stay in sync.
 - **Commits:** projects with a linked repository have a Commits tab: the repository's history by branch, with each commit's title, description, author, changed files and a link to it on GitHub.

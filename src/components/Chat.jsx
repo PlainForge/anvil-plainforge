@@ -1,18 +1,24 @@
-import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { addDoc, collection, deleteDoc, doc, limitToLast, orderBy, query, serverTimestamp } from 'firebase/firestore';
+import { Link } from 'react-router';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowUp, AtSign, MessagesSquare, Trash2 } from 'lucide-react';
+import { ArrowUp, AtSign, Hash, MessagesSquare, Trash2 } from 'lucide-react';
 import { db } from '../firebase';
 import Linkify from './Linkify';
 import { useAuth } from '../context/AuthContext';
 import { useData, useUserLookup } from '../context/DataContext';
 import { useToast } from '../context/ToastContext';
+import { useAllTasks } from '../hooks/useAllTasks';
 import { useQuerySnapshot } from '../hooks/useFirestore';
+import { projectHas, TASK_STATUSES } from '../lib/constants';
+import { ensureTaskNumbers, findTaskTags, splitTaskTags, taskTag } from '../lib/tasks';
 import { formatDayLabel, formatTime, toDate } from '../lib/time';
 import Avatar from './Avatar';
 import { isManagerRole } from '../lib/roles';
 import EmptyState, { Spinner } from './EmptyState';
+import { ColorDot } from './Select';
 import { PanelVisibleContext } from './SidePanel';
+import TaskPopover from './TaskPopover';
 
 const GROUP_GAP_MS = 5 * 60 * 1000;
 
@@ -54,6 +60,8 @@ const isTouch = () => window.matchMedia('(pointer: coarse)').matches;
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // The "@query" being typed right before the caret.
 const MENTION_QUERY = /(?:^|\s)@([^\s@]{0,30})$/;
+// The same for "#query" (a task number or a word from its title).
+const TASK_QUERY = /(?:^|\s)#([^\s#]{0,40})$/;
 
 /** Users whose "@Display Name" appears in the text (longest names first, so "@Sam Chen" beats "@Sam"). */
 function findMentions(text, users) {
@@ -69,8 +77,8 @@ function findMentions(text, users) {
   return found;
 }
 
-/** Message text with links, and @mentions of the tagged people highlighted. */
-function MessageText({ text, mentions, lookup, meId }) {
+/** Text with web links, and @mentions linking to the tagged people's profiles. */
+function MentionText({ text, mentions, lookup, meId }) {
   const people = (mentions || []).map(lookup).filter((u) => u.displayName && !u.removed);
   if (!people.length) return <Linkify text={text} />;
   const byName = Object.fromEntries(people.map((u) => [u.displayName.toLowerCase(), u]));
@@ -82,14 +90,38 @@ function MessageText({ text, mentions, lookup, meId }) {
     if (m.index > last) parts.push(<Linkify key={`t${last}`} text={text.slice(last, m.index)} />);
     const u = byName[m[1].toLowerCase()];
     parts.push(
-      <span key={`m${m.index}`} className={`mention ${u?.id === meId ? 'me' : ''}`}>
-        @{u?.displayName || m[1]}
-      </span>,
+      <Link key={`m${m.index}`} to={`/users/${u.id}`} className={`mention ${u.id === meId ? 'me' : ''}`} onClick={(e) => e.stopPropagation()}>
+        @{u.displayName}
+      </Link>,
     );
     last = m.index + m[0].length;
   }
   if (last < text.length) parts.push(<Linkify key={`t${last}`} text={text.slice(last)} />);
   return <>{parts}</>;
+}
+
+/** Message text: web links, @mentions, and #tags of linked tasks (`tasks`: tag → "projectId/taskId"). */
+function MessageText({ text, tasks, onTask, ...rest }) {
+  if (!tasks) return <MentionText text={text} {...rest} />;
+  return splitTaskTags(text).map((part, i) => {
+    if (!part.tag) return <MentionText key={i} text={part} {...rest} />;
+    const ref = tasks[part.tag.toLowerCase()];
+    if (!/^[\w-]+\/[\w-]+$/.test(ref || '')) return <Fragment key={i}>{part.tag}</Fragment>;
+    return (
+      <button
+        key={i}
+        type="button"
+        className="task-tag"
+        aria-haspopup="dialog"
+        onClick={(e) => {
+          e.stopPropagation();
+          onTask(ref, e.currentTarget);
+        }}
+      >
+        {part.tag}
+      </button>
+    );
+  });
 }
 
 /**
@@ -99,7 +131,7 @@ function MessageText({ text, mentions, lookup, meId }) {
 export default function Chat({ path, placeholder = 'Write a message…', emptyTitle = 'No messages yet', emptyText = 'Start the conversation.', className = '', canModerate }) {
   const key = path.join('/');
   const { user } = useAuth();
-  const { isManager, users, projectById } = useData();
+  const { isManager, users, usersById, projectById, myProjects } = useData();
   const moderator = canModerate ?? isManager;
   useClearChatNotifications(path, user.uid);
   const lookup = useUserLookup();
@@ -113,7 +145,9 @@ export default function Chat({ path, placeholder = 'Write a message…', emptyTi
   const inputRef = useRef(null);
   const stickToBottom = useRef(true);
   const [selected, setSelected] = useState(null);
-  const [suggest, setSuggest] = useState(null); // { query, start, active }
+  const [suggest, setSuggest] = useState(null); // { kind: 'user' | 'task', query, start, active }
+  const [openTask, setOpenTask] = useState(null); // { ref, anchor }
+  const onTask = useCallback((ref, anchor) => setOpenTask({ ref, anchor }), []);
 
   // Who can be tagged: everyone who can read this chat, except yourself.
   const mentionable = useMemo(() => {
@@ -128,25 +162,54 @@ export default function Chat({ path, placeholder = 'Write a message…', emptyTi
     return users.filter((u) => u.id !== user.uid && allowed(u));
   }, [users, projectById, key, user.uid]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Which tasks can be linked: the project's own, or in direct messages those of projects both people
+  // can open. They're only loaded once a "#" is typed.
+  const isDm = path[0] === 'dms';
+  const taskProjects = useMemo(() => {
+    let list = [projectById[path[1]]];
+    if (isDm) {
+      const other = usersById[String(path[1]).split('_').find((id) => id !== user.uid)];
+      list = myProjects.filter((p) => isManagerRole(other?.role) || p.members?.includes(other?.id));
+    }
+    return list.filter((p) => p && projectHas(p, 'tasks')).map((p) => p.id);
+  }, [projectById, usersById, myProjects, key, user.uid]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [needTasks, setNeedTasks] = useState(false);
+  const { tasks } = useAllTasks(needTasks ? taskProjects : []);
+  useEffect(() => {
+    if (needTasks) taskProjects.forEach((pid) => ensureTaskNumbers(pid, tasks.filter((t) => t.projectId === pid)));
+  }, [needTasks, taskProjects, tasks]);
+
   const suggestions = useMemo(() => {
     if (!suggest) return [];
     const q = suggest.query.toLowerCase();
+    if (suggest.kind === 'task') {
+      const num = (t) => String(t.github?.number ?? t.number);
+      const rank = (t) => (q && num(t) === q ? 0 : t.status === 'done' ? 2 : 1);
+      return tasks
+        .filter((t) => taskTag(t) && (!q || num(t).startsWith(q) || t.title.toLowerCase().includes(q)))
+        .sort((a, b) => rank(a) - rank(b) || (toDate(b.createdAt)?.getTime() ?? 0) - (toDate(a.createdAt)?.getTime() ?? 0))
+        .slice(0, 6);
+    }
     return mentionable
       .filter((u) => !q || u.displayName.toLowerCase().split(/\s+/).some((w) => w.startsWith(q)) || u.displayName.toLowerCase().startsWith(q) || u.githubLogin?.toLowerCase().startsWith(q))
       .slice(0, 6);
-  }, [suggest, mentionable]);
+  }, [suggest, mentionable, tasks]);
 
   const updateSuggest = (value, caret) => {
-    const m = MENTION_QUERY.exec(value.slice(0, caret));
-    setSuggest(m && mentionable.length ? { query: m[1], start: caret - m[1].length - 1, active: 0 } : null);
+    const before = value.slice(0, caret);
+    const user = mentionable.length ? MENTION_QUERY.exec(before) : null;
+    const m = user || (taskProjects.length ? TASK_QUERY.exec(before) : null);
+    if (taskProjects.length && value.includes('#')) setNeedTasks(true);
+    setSuggest(m ? { kind: user ? 'user' : 'task', query: m[1], start: caret - m[1].length - 1, active: 0 } : null);
   };
 
-  const insertMention = (u) => {
+  /** Puts the chosen person or task in place of the "@…" or "#…" being typed. */
+  const insertSuggestion = (s) => {
     const el = inputRef.current;
     const caret = el?.selectionStart ?? text.length;
     const before = text.slice(0, suggest.start);
     const after = text.slice(caret);
-    const insert = `@${u.displayName} `;
+    const insert = `${suggest.kind === 'task' ? taskTag(s, isDm) : `@${s.displayName}`} `;
     const next = `${before}${insert}${after.replace(/^ /, '')}`;
     setText(next);
     setSuggest(null);
@@ -157,7 +220,10 @@ export default function Chat({ path, placeholder = 'Write a message…', emptyTi
     });
   };
 
-  useEffect(() => setSuggest(null), [key]);
+  useEffect(() => {
+    setSuggest(null);
+    setOpenTask(null);
+  }, [key]);
 
   useLayoutEffect(() => {
     const el = listRef.current;
@@ -191,8 +257,9 @@ export default function Chat({ path, placeholder = 'Write a message…', emptyTi
     stickToBottom.current = true;
     const body = value.slice(0, 4000);
     const mentions = findMentions(body, mentionable).slice(0, 20);
+    const taskTags = findTaskTags(body, tasks, isDm);
     try {
-      await addDoc(collection(db, ...path), { text: body, authorId: user.uid, createdAt: serverTimestamp(), ...(mentions.length ? { mentions } : {}) });
+      await addDoc(collection(db, ...path), { text: body, authorId: user.uid, createdAt: serverTimestamp(), ...(mentions.length ? { mentions } : {}), ...(taskTags ? { tasks: taskTags } : {}) });
     } catch (err) {
       setText(value);
       toast.error(err);
@@ -217,7 +284,7 @@ export default function Chat({ path, placeholder = 'Write a message…', emptyTi
       }
       if ((e.key === 'Enter' || e.key === 'Tab') && !e.nativeEvent.isComposing) {
         e.preventDefault();
-        insertMention(suggestions[suggest.active] || suggestions[0]);
+        insertSuggestion(suggestions[suggest.active] || suggestions[0]);
         return;
       }
       if (e.key === 'Escape') {
@@ -282,7 +349,7 @@ export default function Chat({ path, placeholder = 'Write a message…', emptyTi
                         </div>
                       )}
                       <div className={`msg-text ${m.mentions?.includes(user.uid) ? 'mentions-me' : ''}`}>
-                        <MessageText text={m.text} mentions={m.mentions} lookup={lookup} meId={user.uid} />
+                        <MessageText text={m.text} mentions={m.mentions} tasks={m.tasks} onTask={onTask} lookup={lookup} meId={user.uid} />
                       </div>
                     </div>
                     {(mine || moderator) && (
@@ -307,29 +374,40 @@ export default function Chat({ path, placeholder = 'Write a message…', emptyTi
             <motion.div
               className="mention-menu"
               role="listbox"
-              aria-label="Tag someone"
+              aria-label={suggest.kind === 'task' ? 'Link a task' : 'Tag someone'}
               initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 6, transition: { duration: 0.1 } }}
               transition={{ duration: 0.12 }}
             >
               <div className="mention-head">
-                <AtSign size={12} /> Tag someone
+                {suggest.kind === 'task' ? <Hash size={12} /> : <AtSign size={12} />} {suggest.kind === 'task' ? 'Link a task' : 'Tag someone'}
               </div>
-              {suggestions.map((u, i) => (
+              {suggestions.map((s, i) => (
                 <button
-                  key={u.id}
+                  key={suggest.kind === 'task' ? `${s.projectId}/${s.id}` : s.id}
                   type="button"
                   role="option"
                   aria-selected={i === suggest.active}
                   className={`mention-option ${i === suggest.active ? 'active' : ''}`}
                   onMouseDown={(e) => e.preventDefault()}
-                  onPointerEnter={() => setSuggest((s) => (s ? { ...s, active: i } : s))}
-                  onClick={() => insertMention(u)}
+                  onPointerEnter={() => setSuggest((cur) => (cur ? { ...cur, active: i } : cur))}
+                  onClick={() => insertSuggestion(s)}
                 >
-                  <Avatar user={u} size={22} status tip={false} />
-                  <span className="grow">{u.displayName}</span>
-                  {u.githubLogin && <span className="muted small">@{u.githubLogin}</span>}
+                  {suggest.kind === 'task' ? (
+                    <>
+                      <ColorDot color={TASK_STATUSES[s.status || 'todo'].color} />
+                      <span className="mention-tag">{taskTag(s, isDm)}</span>
+                      <span className="grow mention-title">{s.title}</span>
+                      {isDm && <span className="muted small mention-project">{projectById[s.projectId]?.name}</span>}
+                    </>
+                  ) : (
+                    <>
+                      <Avatar user={s} size={22} status tip={false} />
+                      <span className="grow">{s.displayName}</span>
+                      {s.githubLogin && <span className="muted small">@{s.githubLogin}</span>}
+                    </>
+                  )}
                 </button>
               ))}
             </motion.div>
@@ -354,6 +432,7 @@ export default function Chat({ path, placeholder = 'Write a message…', emptyTi
           <ArrowUp size={18} strokeWidth={2.5} />
         </button>
       </form>
+      {openTask && <TaskPopover key={openTask.ref} taskRef={openTask.ref} anchor={openTask.anchor} onClose={() => setOpenTask(null)} />}
     </div>
   );
 }

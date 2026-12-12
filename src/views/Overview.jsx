@@ -14,7 +14,8 @@ import SearchInput from '../components/SearchInput';
 import Select, { ColorDot } from '../components/Select';
 import { NotificationActions, NotificationList } from '../components/Notifications';
 import { Spinner } from '../components/EmptyState';
-import { DueChip, GitHubChip } from './TaskBoard';
+import { DueChip, GitHubChip, TaskNumber } from './TaskBoard';
+import { taskTag } from '../lib/tasks';
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -253,6 +254,7 @@ function OverviewTaskRow({ task, project, action }) {
             {Icon && <Icon size={12} />} {project?.name} · {s.label}
           </span>
         </span>
+        <TaskNumber task={task} />
         <GitHubChip task={task} link={false} />
         <DueChip due={task.dueDate} done={task.status === 'done'} />
       </Link>
@@ -268,7 +270,7 @@ function TrackedTasks({ tasks, projectById, loading }) {
   // Tasks that were deleted (or that you lost access to) quietly drop out.
   const list = tracked.map((k) => byKey[k]).filter(Boolean);
   const q = search.trim().toLowerCase();
-  const shown = q ? list.filter((t) => [t.title, t.description, projectById[t.projectId]?.name].some((s) => s?.toLowerCase().includes(q))) : list;
+  const shown = q ? list.filter((t) => [t.title, t.description, taskTag(t), projectById[t.projectId]?.name].some((s) => s?.toLowerCase().includes(q))) : list;
 
   return (
     <section className="ov-card tracked-card">

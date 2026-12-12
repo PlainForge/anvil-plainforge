@@ -46,6 +46,7 @@ export const callables = {
   mediaTokens: httpsCallable(functions, 'mediaTokens'),
   listDriveFolder: httpsCallable(functions, 'listDriveFolder'),
   clearTasks: httpsCallable(functions, 'clearTasks'),
+  numberTasks: httpsCallable(functions, 'numberTasks'),
   syncRepoIssues: httpsCallable(functions, 'syncRepoIssues'),
   githubSyncStatus: httpsCallable(functions, 'githubSyncStatus'),
   listRepoCommits: httpsCallable(functions, 'listRepoCommits'),

@@ -34,7 +34,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const functionsRequire = createRequire(new URL('../functions/package.json', import.meta.url));
 const admin = functionsRequire('firebase-admin/app');
 const { getAuth: getAdminAuth } = functionsRequire('firebase-admin/auth');
-const { getFirestore: getAdminDb } = functionsRequire('firebase-admin/firestore');
+const { getFirestore: getAdminDb, FieldValue } = functionsRequire('firebase-admin/firestore');
 const adminApp = admin.initializeApp({ projectId: PROJECT }, 'tests-admin');
 const adminAuth = getAdminAuth(adminApp);
 const adminDb = getAdminDb(adminApp);
@@ -156,6 +156,27 @@ describe('tasks', () => {
     await denied(updateDoc(task(jo.db, 't-0'), { title: 'hacked' }));
   });
   test('non-assignees cannot move a task', () => denied(updateDoc(task(jo.db, 't-1'), { status: 'done', updatedAt: serverTimestamp() })));
+  test('tasks get unique 5-digit numbers that only the server writes; GitHub tasks get none', async () => {
+    const add = (title) => addDoc(collection(co.db, 'projects/p-obby/tasks'), { title, status: 'todo', assignees: [], createdBy: 'u-co', createdAt: serverTimestamp() });
+    const refs = await Promise.all([add('one'), add('two'), add('three')]);
+    const numbers = await eventually(async () => {
+      const got = await Promise.all(refs.map(async (r) => (await adminDb.doc(r.path).get()).data().number));
+      return got.every(Boolean) && got;
+    }, 60000); // runs early: the triggers of the seed data are still queued in the emulator
+    assert.equal(new Set(numbers).size, 3);
+    assert.ok(numbers.every((n) => /^\d{5}$/.test(String(n))), String(numbers));
+    await denied(updateDoc(doc(co.db, refs[0].path), { number: 1 }));
+    await denied(addDoc(collection(co.db, 'projects/p-obby/tasks'), { title: 'x', status: 'todo', assignees: [], createdBy: 'u-co', number: 12345 }));
+
+    await adminDb.doc('projects/p-obby/tasks/gh-77').set({ title: 'From GitHub', status: 'todo', assignees: [], github: { repo: 'a/b', number: 77 }, createdBy: 'github' });
+    await adminDb.doc(refs[1].path).update({ number: FieldValue.delete() }); // as if made before numbers existed
+    await denied(mi.call('numberTasks', { projectId: 'p-obby' }));
+    await allowed(jo.call('numberTasks', { projectId: 'p-obby' }));
+    const renumbered = (await adminDb.doc(refs[1].path).get()).data().number;
+    assert.ok(renumbered > Math.max(...numbers), 'numbers are not reused');
+    assert.equal((await adminDb.doc('projects/p-obby/tasks/gh-77').get()).data().number, undefined);
+    await Promise.all([...refs.map((r) => adminDb.doc(r.path).delete()), adminDb.doc('projects/p-obby/tasks/gh-77').delete()]);
+  });
   test('only managers delete tasks', async () => {
     await denied(deleteDoc(task(jo.db, 't-1')));
     await allowed(deleteDoc(task(co.db, 't-1')));
@@ -166,6 +187,12 @@ describe('chat and discussions', () => {
   test('members post as themselves only', async () => {
     await allowed(addDoc(collection(jo.db, 'projects/p-obby/messages'), { text: 'hi', authorId: 'u-jo', createdAt: serverTimestamp() }));
     await denied(addDoc(collection(jo.db, 'projects/p-obby/messages'), { text: 'hi', authorId: 'u-co', createdAt: serverTimestamp() }));
+  });
+  test('messages can link tasks, as a small map', async () => {
+    const msg = (tasks) => addDoc(collection(jo.db, 'projects/p-obby/messages'), { text: 'see #10001', authorId: 'u-jo', createdAt: serverTimestamp(), tasks });
+    await allowed(msg({ '#10001': 'p-obby/t-0' }));
+    await denied(msg('p-obby/t-0'));
+    await denied(msg(Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`#${i}`, 'p/t']))));
   });
   test("non-members cannot post in another project's chat", () =>
     denied(addDoc(collection(jo.db, 'projects/p-site/messages'), { text: 'hi', authorId: 'u-jo', createdAt: serverTimestamp() })));

@@ -39,13 +39,16 @@ service cloud.firestore {
       return v is string && v.size() >= min && v.size() <= max;
     }
     // `mentions` lists the user ids tagged with @name; the notifyMentions functions notify them.
+    // `tasks` maps each task tag in the text ("#10001") to its "projectId/taskId".
     function validNewMessage() {
-      return request.resource.data.keys().hasOnly(['text', 'authorId', 'createdAt', 'mentions'])
+      return request.resource.data.keys().hasOnly(['text', 'authorId', 'createdAt', 'mentions', 'tasks'])
         && request.resource.data.authorId == request.auth.uid
         && isStr(request.resource.data.text, 1, 4000)
         && request.resource.data.createdAt == request.time
         && (!('mentions' in request.resource.data)
-          || (request.resource.data.mentions is list && request.resource.data.mentions.size() <= 20));
+          || (request.resource.data.mentions is list && request.resource.data.mentions.size() <= 20))
+        && (!('tasks' in request.resource.data)
+          || (request.resource.data.tasks is map && request.resource.data.tasks.size() <= 20));
     }
     function validMessageEdit() {
       return resource.data.authorId == request.auth.uid
@@ -203,7 +206,7 @@ service cloud.firestore {
       }
 
       // Task board (every project type)
-      // `github` (issue sync) and `autoDone` (completed by posting a video) are written by Cloud
+      // `github` (issue sync), `number` (the task's #id) and `autoDone` (completed by posting a video) are written by Cloud
       // Functions only. Clients may clear `autoDone` when they move the task themselves.
       match /tasks/{tid} {
         function validTaskItems() {
@@ -211,7 +214,7 @@ service cloud.firestore {
             || (request.resource.data.items is list && request.resource.data.items.size() <= 50);
         }
         function serverFieldsKept() {
-          return !changed().hasAny(['github'])
+          return !changed().hasAny(['github', 'number'])
             && (!changed().hasAny(['autoDone']) || !('autoDone' in request.resource.data));
         }
         allow read: if inProject(pid);
@@ -221,6 +224,7 @@ service cloud.firestore {
           && request.resource.data.assignees is list
           && request.resource.data.createdBy == request.auth.uid
           && !('github' in request.resource.data)
+          && !('number' in request.resource.data)
           && !('autoDone' in request.resource.data);
         allow update: if (isManager()
             && isStr(request.resource.data.title, 1, 200)

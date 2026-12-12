@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { doc, updateDoc } from 'firebase/firestore';
 import { Bookmark, BookmarkCheck, ExternalLink, FileX, Lock, Pencil, MessageSquareText } from 'lucide-react';
@@ -9,6 +9,7 @@ import { useToast } from '../context/ToastContext';
 import { useDocSnapshot } from '../hooks/useFirestore';
 import { PRIORITIES, TASK_STATUSES, projectHas } from '../lib/constants';
 import { GitHubIcon } from '../components/Icons';
+import { ensureTaskNumbers, taskTag } from '../lib/tasks';
 import { formatRelative } from '../lib/time';
 import ViewHeader from '../components/ViewHeader';
 import EmptyState, { CenterSpinner } from '../components/EmptyState';
@@ -32,6 +33,9 @@ export default function TaskDetail() {
   const { data: task, loading } = useDocSnapshot(() => (allowed ? doc(db, 'projects', projectId, 'tasks', taskId) : null), [projectId, taskId, allowed]);
   const [editing, setEditing] = useState(false);
   const back = `/projects/${projectId}`;
+  useEffect(() => {
+    if (task) ensureTaskNumbers(projectId, [task]);
+  }, [projectId, task]);
 
   if (projectsLoading || (allowed && loading)) return <CenterSpinner />;
   if (!allowed)
@@ -76,7 +80,7 @@ export default function TaskDetail() {
         back={back}
         backLabel={`Back to ${project.name}`}
         title={task.title}
-        subtitle={project.name}
+        subtitle={[taskTag(task), project.name].filter(Boolean).join(' · ')}
         actions={
           <>
             <button
