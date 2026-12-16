@@ -223,6 +223,14 @@ Owners, co-owners and project managers can pick a project's icon and color in *P
 
 Hovering a project in the navigation bar shows its To do / In progress / Completed counts, GitHub Actions runs that are running now, unread notifications, and how many members are online. Projects with unread notifications also get a bell badge. The Members list shows the owners and co-owners, who are in every project, above the contributors.
 
+## Likes and dislikes
+
+Everyone in a content project can like or dislike an item, once per version: the buttons on an item's page vote on the version being viewed. Votes are stored in `items/{id}/votes/v<version>_<uid>`, and the `onItemVote` function keeps each version's totals on the item (`stats.<version>`), which the library cards (current version) and the versions list show. Clients can't write `stats`.
+
+## Tags in notes
+
+In a note, type `@` to tag a person or a project and `#` to tag a task. Tagged people get a notification (one per note, from `onNoteWritten`). Readers click a tag to open it; the author Ctrl/⌘-clicks, as with links. Hovering any tag (in notes or chats) for a second shows a card about the person, task or project.
+
 ## Always on the latest version
 
 Every build writes `/version.json`. When the app is opened or comes back to the foreground (iOS home-screen apps resume from memory instead of reloading), it checks that file and reloads if a newer build has been deployed.

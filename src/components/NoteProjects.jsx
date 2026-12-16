@@ -112,11 +112,11 @@ export default function NoteProjects({ ids, editable, onChange }) {
         return (
           <span key={id} className="note-project-chip">
             {canAccessProject(p) ? (
-              <Link to={`/projects/${id}`} className="note-project-link" data-tip={`Open ${p.name}`}>
+              <Link to={`/projects/${id}`} className="note-project-link" data-card={`project:${id}`}>
                 {body}
               </Link>
             ) : (
-              <span className="note-project-link" data-tip="You are not in this project">
+              <span className="note-project-link" data-card={`project:${id}`}>
                 {body}
               </span>
             )}

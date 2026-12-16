@@ -147,6 +147,34 @@ describe('content items and versions', () => {
   test('people outside the project cannot read its library', () => denied(getDocs(collection(ty.db, 'projects/p-shorts/items'))));
 });
 
+describe('likes and dislikes', () => {
+  // "Cat astronaut" (i-1, by u-mi) is at version 3.
+  const vote = (as, id, data) => setDoc(doc(as.db, `projects/p-shorts/items/i-1/votes/${id}`), { at: serverTimestamp(), ...data });
+  test('members vote once per version, as themselves, on versions that exist', async () => {
+    await allowed(vote(jo, 'v3_u-jo', { uid: 'u-jo', version: 3, value: 1 }));
+    await allowed(vote(mi, 'v3_u-mi', { uid: 'u-mi', version: 3, value: -1 }));
+    await allowed(vote(jo, 'v1_u-jo', { uid: 'u-jo', version: 1, value: 1 }));
+    await denied(vote(jo, 'v4_u-jo', { uid: 'u-jo', version: 4, value: 1 }));
+    await denied(vote(jo, 'v3_u-mi', { uid: 'u-mi', version: 3, value: 1 }));
+    await denied(vote(jo, 'v2_u-jo', { uid: 'u-jo', version: 3, value: 1 }));
+    await denied(vote(jo, 'v2_u-jo', { uid: 'u-jo', version: 2, value: 5 }));
+    await denied(vote(jo, 'v2_u-jo', { uid: 'u-jo', version: 2, value: 1, extra: true }));
+    await denied(vote(ty, 'v3_u-ty', { uid: 'u-ty', version: 3, value: 1 }));
+    await denied(deleteDoc(doc(jo.db, 'projects/p-shorts/items/i-1/votes/v3_u-mi')));
+  });
+  test('vote totals are kept by the server, per version', async () => {
+    await denied(updateDoc(doc(mi.db, 'projects/p-shorts/items/i-1'), { stats: { 3: { likes: 99, dislikes: 0 } } }));
+    await denied(addDoc(collection(jo.db, 'projects/p-shorts/items'), { title: 'x', driveLink: 'https://x', createdBy: 'u-jo', stats: { 1: { likes: 9, dislikes: 0 } } }));
+    const stats = await eventually(async () => {
+      const s = (await adminDb.doc('projects/p-shorts/items/i-1').get()).data().stats;
+      return s?.['3']?.likes === 1 && s?.['3']?.dislikes === 1 && s?.['1']?.likes === 1 ? s : null;
+    }, 60000);
+    assert.deepEqual(stats['1'], { likes: 1, dislikes: 0 });
+    await allowed(deleteDoc(doc(jo.db, 'projects/p-shorts/items/i-1/votes/v3_u-jo')));
+    await eventually(async () => (await adminDb.doc('projects/p-shorts/items/i-1').get()).data().stats['3'].likes === 0, 60000);
+  });
+});
+
 describe('tasks', () => {
   const task = (db, id) => doc(db, `projects/p-obby/tasks/${id}`);
   test('contributors cannot create tasks', () =>
@@ -226,6 +254,22 @@ describe('notes', () => {
   test('other contributors cannot delete a note; managers can', async () => {
     await denied(deleteDoc(doc(mi.db, `notes/${noteId}`)));
     await allowed(deleteDoc(doc(co.db, `notes/${noteId}`)));
+  });
+  test('authors tag people in a note, up to 50; the tagged are notified once per note', async () => {
+    const ref = doc(collection(jo.db, 'notes'));
+    const tagged = { content: '<p><span data-type="mention" data-kind="user" data-id="u-mi" data-label="Mia">@Mia</span> look</p>', text: '@Mia look', mentions: ['u-mi'] };
+    await allowed(setDoc(ref, newNote('u-jo', tagged)));
+    await denied(updateDoc(ref, { mentions: Array.from({ length: 51 }, (_, i) => `u-${i}`), updatedAt: serverTimestamp() }));
+    await denied(updateDoc(doc(mi.db, ref.path), { mentions: [], updatedAt: serverTimestamp() }));
+    const n = await eventually(async () => (await adminDb.doc(`notifications/u-mi/items/note_${ref.id}`).get()).data(), 60000);
+    assert.equal(n.type, 'mention');
+    assert.equal(n.actorId, 'u-jo');
+    assert.equal(n.link, `/notes/${ref.id}`);
+    assert.match(n.context, /Notes$/);
+    // Saving again (no one new tagged) doesn't notify anyone else; the author is never notified.
+    await allowed(updateDoc(ref, { text: '@Mia look again', mentions: ['u-mi', 'u-jo'], updatedAt: serverTimestamp() }));
+    await new Promise((r) => setTimeout(r, 3000));
+    assert.equal((await adminDb.doc(`notifications/u-jo/items/note_${ref.id}`).get()).exists, false);
   });
 });
 

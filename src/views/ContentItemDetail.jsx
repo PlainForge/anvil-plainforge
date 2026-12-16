@@ -20,6 +20,7 @@ import { PlatformBadge, Thumbnail } from './ContentLibrary';
 import ItemFormModal from './ItemFormModal';
 import AddVersionModal from './AddVersionModal';
 import { ItemTasks } from './TaskVideos';
+import { VoteButtons, VoteCounts, versionStats } from '../components/ItemVotes';
 
 export default function ContentItemDetail() {
   const { projectId, itemId } = useParams();
@@ -162,6 +163,7 @@ export default function ContentItemDetail() {
                 </span>
               </div>
               <div className="detail-links">
+                <VoteButtons key={selected.number} projectId={projectId} itemId={itemId} version={selected.number} />
                 <a className="btn btn-soft sm" href={driveUrl} target="_blank" rel="noreferrer">
                   <ExternalLink size={14} /> Open in Drive
                 </a>
@@ -244,6 +246,7 @@ export default function ContentItemDetail() {
                         <span className="version-notes">{v.prompt || 'No notes'}</span>
                         <span className="version-meta">
                           <Avatar user={by} size={16} /> {by.displayName} · {formatRelative(v.createdAt)}
+                          <VoteCounts stats={versionStats(item, v.number)} />
                         </span>
                       </span>
                     </button>

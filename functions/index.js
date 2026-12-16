@@ -745,6 +745,31 @@ export const cancelDriveUpload = onCall(async (request) => {
  * it came from is kept in `autoDone`, so marking the item as not posted (by accident) puts the task
  * back where it was. Moving the task by hand clears `autoDone`.
  */
+/**
+ * Likes and dislikes of a library item: votes live in items/{iid}/votes/v<version>_<uid>, and the
+ * totals of each version are kept on the item as stats.<version> = { likes, dislikes } (recounted,
+ * so retries and out-of-order events settle on the right numbers).
+ */
+export const onItemVote = onDocumentWritten('projects/{pid}/items/{iid}/votes/{vid}', async (event) => {
+  const vote = event.data?.after?.data() || event.data?.before?.data();
+  const version = vote?.version;
+  if (!Number.isInteger(version) || version < 1) return;
+  const { pid, iid } = event.params;
+  const item = db.doc(`projects/${pid}/items/${iid}`);
+  const snap = await item.collection('votes').where('version', '==', version).get();
+  let likes = 0;
+  let dislikes = 0;
+  snap.forEach((d) => {
+    if (d.data().value === 1) likes++;
+    else if (d.data().value === -1) dislikes++;
+  });
+  try {
+    await item.update({ [`stats.${version}`]: { likes, dislikes } });
+  } catch (err) {
+    if (err.code !== 5) throw err; // NOT_FOUND: the item was deleted
+  }
+});
+
 export const onItemPostedChange = onDocumentUpdated('projects/{pid}/items/{iid}', async (event) => {
   const before = event.data.before.data();
   const after = event.data.after.data();
@@ -1912,7 +1937,7 @@ export const clearTasks = onCall(async (request) => {
 
 /* ───────────────────────── Notifications ─────────────────────────
  * notifications/{uid}/items/{id}: written only here, read and dismissed by their owner.
- *   - mention: someone tagged the user (@name) in a chat, discussion or direct message.
+ *   - mention: someone tagged the user (@name) in a chat, discussion, direct message or note.
  *   - dm: a new direct message (one notification per conversation, counting unread messages).
  * A mention only notifies people who can actually read the message.
  */
@@ -1977,6 +2002,38 @@ export const onTaskComment = onDocumentCreated('projects/{pid}/tasks/{tid}/comme
   if (!message?.mentions?.length) return;
   const ctx = await projectMessageContext(event.params.pid, 'tasks', event.params.tid);
   if (ctx) await notifyMentions({ message, ...ctx });
+});
+
+/**
+ * Notes: people newly tagged in a note (its `mentions`) are notified. Notes save as they're typed,
+ * so a note has one notification per person (notifications/{uid}/items/note_{nid}), refreshed
+ * when they're tagged again. Every member can read every note.
+ */
+export const onNoteWritten = onDocumentWritten('notes/{nid}', async (event) => {
+  const after = event.data?.after?.data();
+  if (!after) return;
+  const before = event.data?.before?.data() || {};
+  const had = new Set(Array.isArray(before.mentions) ? before.mentions : []);
+  const added = (Array.isArray(after.mentions) ? after.mentions : []).filter((id) => !had.has(id) && id !== after.createdBy);
+  if (!added.length) return;
+  const users = await activeUsers(added);
+  if (!users.length) return;
+  const lines = String(after.text || '').split('\n');
+  const title = snippet(after.title).slice(0, 80) || 'Untitled note';
+  const batch = db.batch();
+  for (const u of users) {
+    const line = lines.find((l) => u.displayName && l.toLowerCase().includes(`@${u.displayName.toLowerCase()}`));
+    batch.set(db.doc(`notifications/${u.id}/items/note_${event.params.nid}`), {
+      type: 'mention',
+      actorId: after.createdBy,
+      text: snippet(line || after.text),
+      link: `/notes/${event.params.nid}`,
+      context: `${title} · Notes`,
+      read: false,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+  }
+  await batch.commit();
 });
 
 /** Direct messages: conversation id is the two user ids, sorted and joined with "_". */

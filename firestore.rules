@@ -92,17 +92,20 @@ service cloud.firestore {
           // Optional list of linked project ids.
           && (!('projects' in request.resource.data)
             || (request.resource.data.projects is list && request.resource.data.projects.size() <= 30))
+          // Optional list of the people tagged in it (they're notified by onNoteWritten).
+          && (!('mentions' in request.resource.data)
+            || (request.resource.data.mentions is list && request.resource.data.mentions.size() <= 50))
           && request.resource.data.updatedAt == request.time;
       }
       allow read: if active();
       allow create: if active()
-        && request.resource.data.keys().hasOnly(['title', 'content', 'text', 'projects', 'createdBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['title', 'content', 'text', 'projects', 'mentions', 'createdBy', 'createdAt', 'updatedAt'])
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdAt == request.time
         && validNote();
       allow update: if active()
         && resource.data.createdBy == request.auth.uid
-        && changed().hasOnly(['title', 'content', 'text', 'projects', 'updatedAt'])
+        && changed().hasOnly(['title', 'content', 'text', 'projects', 'mentions', 'updatedAt'])
         && validNote();
       allow delete: if active() && (resource.data.createdBy == request.auth.uid || isManager());
     }
@@ -172,9 +175,12 @@ service cloud.firestore {
         allow create: if inProject(pid)
           && request.resource.data.createdBy == request.auth.uid
           && isStr(request.resource.data.title, 1, 140)
-          && isStr(request.resource.data.driveLink, 1, 2000);
+          && isStr(request.resource.data.driveLink, 1, 2000)
+          && !('stats' in request.resource.data);
+        // `stats` (likes and dislikes per version) is kept by the onItemVote Cloud Function.
         allow update: if (inProject(pid)
             && (isManager() || resource.data.createdBy == request.auth.uid)
+            && !changed().hasAny(['stats'])
             && request.resource.data.createdBy == resource.data.createdBy
             && isStr(request.resource.data.title, 1, 140)
             && isStr(request.resource.data.driveLink, 1, 2000))
@@ -193,6 +199,22 @@ service cloud.firestore {
           allow create: if inProject(pid) && validNewMessage();
           allow update: if inProject(pid) && validMessageEdit();
           allow delete: if inProject(pid) && (isManager() || resource.data.authorId == request.auth.uid);
+        }
+
+        // Likes and dislikes: one per person per version, id "v<version>_<uid>". Anyone in the project
+        // votes as themselves on any version up to the current one.
+        match /votes/{vid} {
+          allow read: if inProject(pid);
+          allow create, update: if inProject(pid)
+            && request.resource.data.keys().hasOnly(['uid', 'version', 'value', 'at'])
+            && request.resource.data.uid == request.auth.uid
+            && request.resource.data.version is int
+            && request.resource.data.version >= 1
+            && request.resource.data.version <= get(/databases/$(database)/documents/projects/$(pid)/items/$(iid)).data.get('version', 1)
+            && vid == 'v' + string(request.resource.data.version) + '_' + request.auth.uid
+            && request.resource.data.value in [1, -1]
+            && request.resource.data.at == request.time;
+          allow delete: if inProject(pid) && resource.data.uid == request.auth.uid;
         }
 
         // Earlier versions of the item; the item document itself is always the latest version.

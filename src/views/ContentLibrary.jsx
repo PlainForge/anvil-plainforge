@@ -16,6 +16,7 @@ import EmptyState, { CenterSpinner } from '../components/EmptyState';
 import Avatar from '../components/Avatar';
 import Select, { ColorDot } from '../components/Select';
 import ItemFormModal from './ItemFormModal';
+import { VoteCounts, versionStats } from '../components/ItemVotes';
 
 /**
  * Drive thumbnail. Tries Drive's public thumbnail first; if that fails and the item is known
@@ -258,6 +259,7 @@ export default function ContentLibrary({ project }) {
                           <Avatar user={poster} size={20} />
                           <span className="media-by-name">{poster.displayName}</span>
                         </span>
+                        <VoteCounts stats={versionStats(it, it.version || 1)} className="media-votes" />
                         {it.posted ? (
                           <span className="status-chip posted" data-tip={it.postedDate ? `Posted ${formatDate(it.postedDate)}` : 'Posted'}>
                             <CircleCheck size={13} /> {it.postedDate ? formatDate(it.postedDate) : 'Posted'}

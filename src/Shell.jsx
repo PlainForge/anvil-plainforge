@@ -12,6 +12,7 @@ import TaskDetail from './views/TaskDetail';
 import UserView from './views/UserView';
 import SettingsView from './views/SettingsView';
 import { CenterSpinner } from './components/EmptyState';
+import TagHoverCards from './components/TagHoverCard';
 
 // The rich-text editor is only downloaded when Notes is opened.
 const NotesView = lazy(() => import('./views/NotesView'));
@@ -47,6 +48,7 @@ export default function Shell() {
   return (
     <div className={`shell ${isHome ? 'at-home' : 'at-detail'}`}>
       <Sidebar />
+      <TagHoverCards />
       <main className="main">
         <AnimatePresence mode="wait" initial={false}>
           <motion.div

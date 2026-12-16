@@ -90,7 +90,7 @@ function MentionText({ text, mentions, lookup, meId }) {
     if (m.index > last) parts.push(<Linkify key={`t${last}`} text={text.slice(last, m.index)} />);
     const u = byName[m[1].toLowerCase()];
     parts.push(
-      <Link key={`m${m.index}`} to={`/users/${u.id}`} className={`mention ${u.id === meId ? 'me' : ''}`} onClick={(e) => e.stopPropagation()}>
+      <Link key={`m${m.index}`} to={`/users/${u.id}`} className={`mention ${u.id === meId ? 'me' : ''}`} data-card={`user:${u.id}`} onClick={(e) => e.stopPropagation()}>
         @{u.displayName}
       </Link>,
     );
@@ -112,6 +112,7 @@ function MessageText({ text, tasks, onTask, ...rest }) {
         key={i}
         type="button"
         className="task-tag"
+        data-card={`task:${ref}`}
         aria-haspopup="dialog"
         onClick={(e) => {
           e.stopPropagation();

@@ -26,6 +26,8 @@ import NoteToolbar from '../components/NoteToolbar';
 import NoteProjects, { NoteProjectTags } from '../components/NoteProjects';
 import Select from '../components/Select';
 import { projectIconOf } from '../lib/projectLook';
+import { NoteMentionMenu, createNoteMention, mentionedUsers } from '../components/NoteMentions';
+import TaskPopover from '../components/TaskPopover';
 
 const MAX_HTML = 290000;
 const SAVE_DELAY = 700;
@@ -195,17 +197,21 @@ function NotePane({ noteId }) {
 function NoteEditor({ note }) {
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { isManager } = useData();
+  const { isManager, canAccessProject, projectById, notifications, dismiss } = useData();
   const lookup = useUserLookup();
   const toast = useToast();
   const isOwner = note.createdBy === user.uid;
+  // Tags: "@" for people and projects, "#" for tasks (see NoteMentions).
+  const [mentionBridge] = useState(() => ({}));
+  const [mentionExtension] = useState(() => createNoteMention(mentionBridge));
+  const [openTask, setOpenTask] = useState(null); // { ref, anchor }
   const author = lookup(note.createdBy);
   const [title, setTitle] = useState(note.title || '');
   const [status, setStatus] = useState('saved'); // saved | pending | saving | error
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const titleRef = useRef(title);
-  const latest = useRef({ html: note.content || '', text: note.text || '' });
+  const latest = useRef({ html: note.content || '', text: note.text || '', mentions: note.mentions || [] });
   const dirty = useRef(false);
   const timer = useRef(null);
   const deleted = useRef(false);
@@ -227,6 +233,7 @@ function NoteEditor({ note }) {
         title: titleRef.current.trim().slice(0, 200),
         content: latest.current.html,
         text: latest.current.text.slice(0, 20000),
+        mentions: latest.current.mentions,
         updatedAt: serverTimestamp(),
       });
       if (!dirty.current) setStatus('saved');
@@ -260,13 +267,14 @@ function NoteEditor({ note }) {
       TextAlign.configure({ types: ['paragraph'] }),
       TaskList,
       TaskItem.configure({ nested: true }),
-      Placeholder.configure({ placeholder: isOwner ? 'Start writing your idea…' : '' }),
+      Placeholder.configure({ placeholder: isOwner ? 'Start writing your idea… Type @ or # to tag' : '' }),
+      mentionExtension,
     ],
     content: note.content || '',
     editable: isOwner,
     editorProps: { attributes: { class: 'note-content', 'aria-label': 'Note' } },
     onUpdate: ({ editor: e }) => {
-      latest.current = { html: e.isEmpty ? '' : e.getHTML(), text: e.getText({ blockSeparator: '\n' }) };
+      latest.current = { html: e.isEmpty ? '' : e.getHTML(), text: e.getText({ blockSeparator: '\n' }), mentions: mentionedUsers(e.state.doc) };
       schedule();
     },
   });
@@ -317,6 +325,26 @@ function NoteEditor({ note }) {
     return () => vv.removeEventListener('resize', onResize);
   }, [editor, isOwner]);
 
+  // Notifications about being tagged in this note are seen once it's open.
+  useEffect(() => {
+    if (document.visibilityState !== 'visible') return;
+    notifications.filter((n) => n.link === `/notes/${note.id}`).forEach((n) => dismiss(n));
+  }, [notifications, note.id, dismiss]);
+
+  // Readers click a tag to open it; the author, who clicks to edit, uses Ctrl/⌘-click (as for links).
+  const openTag = (e) => {
+    const el = e.target instanceof Element ? e.target.closest('.note-content [data-card]') : null;
+    if (!el || (isOwner && !(e.metaKey || e.ctrlKey))) return;
+    const value = el.getAttribute('data-card');
+    const kind = value.slice(0, value.indexOf(':'));
+    const id = value.slice(value.indexOf(':') + 1);
+    if (!id) return;
+    e.preventDefault();
+    if (kind === 'user') navigate(`/users/${id}`);
+    else if (kind === 'project' && canAccessProject(projectById[id])) navigate(`/projects/${id}`);
+    else if (kind === 'task' && /^[\w-]+\/[\w-]+$/.test(id)) setOpenTask({ ref: id, anchor: el });
+  };
+
   const setProjects = async (projects) => {
     try {
       await updateDoc(doc(db, 'notes', note.id), { projects, updatedAt: serverTimestamp() });
@@ -366,7 +394,9 @@ function NoteEditor({ note }) {
       </div>
       {isOwner && editor && <NoteToolbar editor={editor} />}
       <div className="scroll-area note-scroll">
-        <article className="note-doc">
+        {/* Tags of the person reading stand out. */}
+        {/^[\w-]+$/.test(user.uid) && <style>{`.note-content [data-card="user:${user.uid}"]{background:var(--accent-soft);color:var(--accent)}`}</style>}
+        <article className={`note-doc ${isOwner ? '' : 'reading'}`} onClick={openTag}>
           {isOwner ? (
             <textarea
               ref={titleInput}
@@ -399,6 +429,8 @@ function NoteEditor({ note }) {
           <EditorContent editor={editor} />
         </article>
       </div>
+      {isOwner && <NoteMentionMenu bridge={mentionBridge} meId={user.uid} />}
+      {openTask && <TaskPopover key={openTask.ref} taskRef={openTask.ref} anchor={openTask.anchor} onClose={() => setOpenTask(null)} />}
       <ConfirmModal open={confirmDelete} onClose={() => setConfirmDelete(false)} onConfirm={remove} busy={deleting} danger title="Delete this note?" confirmLabel="Delete note">
         “{note.title || 'Untitled note'}” will be removed for everyone.
       </ConfirmModal>

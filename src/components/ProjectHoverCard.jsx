@@ -6,22 +6,12 @@ import ProjectIcon from './ProjectIcon';
 import { AvatarStack } from './Avatar';
 import { Spinner } from './EmptyState';
 
-/**
- * What's going on in a project, shown next to it in the sidebar while hovered: its tasks per column,
- * GitHub Actions running now, unread notifications and who's online.
- */
-export default function ProjectHoverCard({ project, rect, counts, actions, unread, people }) {
-  const ref = useRef(null);
-  const [top, setTop] = useState(rect.top);
-  useLayoutEffect(() => {
-    const h = ref.current?.offsetHeight || 0;
-    setTop(Math.max(8, Math.min(rect.top + rect.height / 2 - 28, window.innerHeight - h - 8)));
-  }, [rect, counts, actions, unread]);
-
+/** A project's tasks per column, GitHub Actions running now, unread notifications and who's online. */
+export function ProjectCardBody({ project, counts, actions, unread, people }) {
   const online = people.filter((u) => u.isOnline);
   const running = actions?.runs || [];
-  return createPortal(
-    <div ref={ref} className="project-card" role="tooltip" style={{ left: rect.right + 10, top }}>
+  return (
+    <>
       <div className="project-card-head">
         <ProjectIcon project={project} size={16} />
         <span className="min0">
@@ -67,6 +57,24 @@ export default function ProjectHoverCard({ project, rect, counts, actions, unrea
         </span>
         {online.length > 0 && <AvatarStack users={online} max={3} size={22} />}
       </div>
+    </>
+  );
+}
+
+/**
+ * What's going on in a project, shown next to it in the sidebar while hovered.
+ */
+export default function ProjectHoverCard({ rect, ...props }) {
+  const ref = useRef(null);
+  const [top, setTop] = useState(rect.top);
+  useLayoutEffect(() => {
+    const h = ref.current?.offsetHeight || 0;
+    setTop(Math.max(8, Math.min(rect.top + rect.height / 2 - 28, window.innerHeight - h - 8)));
+  }, [rect, props.counts, props.actions, props.unread]);
+
+  return createPortal(
+    <div ref={ref} className="project-card" role="tooltip" style={{ left: rect.right + 10, top }}>
+      <ProjectCardBody {...props} />
     </div>,
     document.body,
   );
