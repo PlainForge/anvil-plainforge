@@ -622,6 +622,124 @@ export const listDriveFolder = onCall(async (request) => {
   }
 });
 
+/* ───────────────────────── Uploading to the project's Drive folder ─────────────────────────
+ * The browser sends the file in 4 MiB pieces; each goes to a Drive resumable upload session that
+ * only the functions know (driveUploads/{id}, server-only). Writing needs the full Drive scope and
+ * the folder shared with the service account as Editor. Google does not let a service account own
+ * files in a personal My Drive, so the folder has to be in a shared drive.
+ */
+
+const driveWriteAuth = new GoogleAuth({ scopes: ['https://www.googleapis.com/auth/drive'] });
+const UPLOAD_CHUNK = 4 * 1024 * 1024;
+const MAX_UPLOAD = 5 * 1024 * 1024 * 1024;
+
+async function driveWriteToken() {
+  const client = await driveWriteAuth.getClient();
+  return (await client.getAccessToken()).token;
+}
+
+async function serviceAccountEmail() {
+  try {
+    return (await driveWriteAuth.getCredentials()).client_email || null;
+  } catch {
+    return null;
+  }
+}
+
+async function driveUploadError(res) {
+  const body = await res.json().catch(() => null);
+  const reason = body?.error?.errors?.[0]?.reason || '';
+  const message = body?.error?.message || '';
+  console.error('Drive upload failed', res.status, reason, message);
+  const sa = (await serviceAccountEmail()) || "the app's service account";
+  if (reason === 'storageQuotaExceeded' || /storage quota/i.test(message)) {
+    return new HttpsError(
+      'failed-precondition',
+      `Google Drive doesn't let the app own files in someone's personal My Drive. Put the project folder in a shared drive and add ${sa} to it as Contributor.`,
+    );
+  }
+  if (res.status === 403 || res.status === 404) {
+    return new HttpsError('failed-precondition', `The app can't add files to this folder. Share it with ${sa} as Editor (in a shared drive: Contributor).`);
+  }
+  return new HttpsError('unavailable', 'Google Drive did not accept the upload. Try again.');
+}
+
+/** Starts uploading a video or image into the project's linked Drive folder. Any project member. */
+export const startDriveUpload = onCall(async (request) => {
+  const caller = await getCaller(request);
+  const { name, mimeType, size } = request.data || {};
+  if (typeof name !== 'string' || !name.trim() || name.length > 200) throw new HttpsError('invalid-argument', 'The file needs a name.');
+  if (typeof mimeType !== 'string' || !/^(image|video)\/[\w.+-]{1,60}$/.test(mimeType)) throw new HttpsError('invalid-argument', 'Only videos and images can be uploaded.');
+  if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_UPLOAD) throw new HttpsError('invalid-argument', 'Files can be up to 5 GB.');
+  const project = await getProjectFor(caller, request.data?.projectId);
+  if (!hasFeature(project, 'library')) throw new HttpsError('failed-precondition', 'This project has no library.');
+  const folderId = driveFolderIdOf(project.driveFolder);
+  if (!folderId) throw new HttpsError('failed-precondition', 'This project has no Google Drive folder linked.');
+
+  const res = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,name,mimeType', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${await driveWriteToken()}`,
+      'Content-Type': 'application/json; charset=UTF-8',
+      'X-Upload-Content-Type': mimeType,
+      'X-Upload-Content-Length': String(size),
+    },
+    body: JSON.stringify({ name: name.replace(/[\\/]/g, '-').trim(), parents: [folderId], description: `Uploaded by ${caller.displayName} in Anvil` }),
+  });
+  if (!res.ok) throw await driveUploadError(res);
+  const url = res.headers.get('location');
+  if (!url) throw new HttpsError('unavailable', 'Google Drive did not start the upload. Try again.');
+  const ref = await db.collection('driveUploads').add({ uid: caller.uid, projectId: project.id, url, size, received: 0, createdAt: FieldValue.serverTimestamp() });
+  return { uploadId: ref.id, chunkSize: UPLOAD_CHUNK };
+});
+
+/** One piece of an upload (base64), at `offset`. Answers how much Drive has, or the finished file. */
+export const uploadDriveChunk = onCall({ memory: '512MiB', timeoutSeconds: 120 }, async (request) => {
+  const caller = await getCaller(request);
+  const { uploadId, offset, data } = request.data || {};
+  if (typeof uploadId !== 'string' || !/^\w{1,40}$/.test(uploadId)) throw new HttpsError('invalid-argument', 'Unknown upload.');
+  if (typeof data !== 'string' || data.length > Math.ceil(UPLOAD_CHUNK / 3) * 4 + 8) throw new HttpsError('invalid-argument', 'Bad piece.');
+  const ref = db.doc(`driveUploads/${uploadId}`);
+  const snap = await ref.get();
+  if (!snap.exists || snap.data().uid !== caller.uid) throw new HttpsError('not-found', 'This upload has ended. Start again.');
+  const up = snap.data();
+  if (offset !== up.received) return { received: up.received };
+  const buf = Buffer.from(data, 'base64');
+  const end = offset + buf.length;
+  if (!buf.length || end > up.size || (buf.length !== UPLOAD_CHUNK && end !== up.size)) throw new HttpsError('invalid-argument', 'Bad piece size.');
+
+  const res = await fetch(up.url, { method: 'PUT', headers: { 'Content-Length': String(buf.length), 'Content-Range': `bytes ${offset}-${end - 1}/${up.size}` }, body: buf });
+  if (res.status === 308) {
+    const range = res.headers.get('range');
+    const received = range ? Number(range.split('-')[1]) + 1 : 0;
+    await ref.update({ received });
+    return { received };
+  }
+  if (res.ok) {
+    const file = await res.json();
+    await ref.delete();
+    return { done: true, file: { id: file.id, name: file.name, mimeType: file.mimeType, link: `https://drive.google.com/file/d/${file.id}/view` } };
+  }
+  if (res.status === 404 || res.status === 410) {
+    await ref.delete();
+    throw new HttpsError('aborted', 'The upload expired. Start again.');
+  }
+  throw await driveUploadError(res);
+});
+
+/** Stops an upload: Drive drops what it received. */
+export const cancelDriveUpload = onCall(async (request) => {
+  const caller = await getCaller(request);
+  const uploadId = request.data?.uploadId;
+  if (typeof uploadId !== 'string' || !/^\w{1,40}$/.test(uploadId)) throw new HttpsError('invalid-argument', 'Unknown upload.');
+  const ref = db.doc(`driveUploads/${uploadId}`);
+  const snap = await ref.get();
+  if (!snap.exists || snap.data().uid !== caller.uid) return { ok: true };
+  await fetch(snap.data().url, { method: 'DELETE' }).catch(() => {});
+  await ref.delete();
+  return { ok: true };
+});
+
 /* ───────────────────────── Posting a video completes its tasks ─────────────────────────
  * When a library item is marked as posted, every task that links it moves to Completed. The column
  * it came from is kept in `autoDone`, so marking the item as not posted (by accident) puts the task
@@ -1588,6 +1706,27 @@ export const listActions = onCall({ secrets: [GITHUB_APP_PRIVATE_KEY] }, async (
     };
   } catch (err) {
     return actionsError(err, 'listActions');
+  }
+});
+
+/** Runs going on now in the linked repository (for the project's hover card). Any project member. */
+export const runningActions = onCall({ secrets: [GITHUB_APP_PRIVATE_KEY] }, async (request) => {
+  const { repo, token, base } = await repoAccess(request);
+  try {
+    const runs = await cached(
+      `running:${repo}`,
+      async () => {
+        const lists = await Promise.all(['in_progress', 'queued'].map((st) => githubJson(`${base}/actions/runs?status=${st}&per_page=10`, token)));
+        return lists
+          .flatMap((l) => l?.workflow_runs || [])
+          .map((r) => ({ id: r.id, name: r.name, title: r.display_title, status: r.status, branch: r.head_branch, startedAt: r.run_started_at || r.created_at }));
+      },
+      10000,
+    );
+    return { runs };
+  } catch (err) {
+    console.warn('runningActions', repo, err.status || err.message);
+    return { runs: [], unavailable: true };
   }
 });
 

@@ -11,6 +11,8 @@ import Chat from '../components/Chat';
 import SidePanel from '../components/SidePanel';
 import { GitHubIcon } from '../components/Icons';
 import ProjectSettingsModal from '../components/ProjectSettingsModal';
+import ProjectIcon from '../components/ProjectIcon';
+import ProjectMembersModal, { projectPeople } from '../components/ProjectMembers';
 import ContentLibrary from './ContentLibrary';
 import TaskBoard from './TaskBoard';
 import RepoCommits from './RepoCommits';
@@ -43,7 +45,8 @@ function ProjectTabs({ tabs, value, onChange }) {
 export default function ProjectView({ tab = 'main' }) {
   const { projectId } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { projectById, projectsLoading, canAccessProject, isManager, usersById } = useData();
+  const { projectById, projectsLoading, canAccessProject, isManager, users } = useData();
+  const [showMembers, setShowMembers] = useState(false);
   const [settings, setSettings] = useState(null);
   const project = projectById[projectId];
 
@@ -68,8 +71,8 @@ export default function ProjectView({ tab = 'main' }) {
     );
 
   const meta = PROJECT_TYPES[project.type] || PROJECT_TYPES.content;
-  const Icon = meta.icon;
-  const members = (project.members || []).map((id) => usersById[id]).filter((u) => u && !u.removed);
+  const people = projectPeople(project, users);
+  const members = [...people.managers, ...people.contributors];
   const tabs = SECTION_TABS.filter((t) => hasSection(project, t.value));
   const section = tabs.find((t) => t.value === searchParams.get('tab'))?.value || tabs[0]?.value || null;
   const hasChat = projectHas(project, 'chat');
@@ -81,12 +84,12 @@ export default function ProjectView({ tab = 'main' }) {
   return (
     <div className="view">
       <ViewHeader
-        icon={<span className={`side-icon lg type-${project.type}`}><Icon size={20} /></span>}
+        icon={<ProjectIcon project={project} size={20} className="lg" />}
         title={project.name}
         subtitle={meta.label}
         actions={
           <>
-            <button className="members-btn" onClick={() => isManager && setSettings('members')} disabled={!isManager} data-tip={isManager ? 'Manage members' : 'Members'}>
+            <button className="members-btn" onClick={() => (isManager ? setSettings('members') : setShowMembers(true))} data-tip={isManager ? 'Manage members' : 'Members'}>
               {members.length ? <AvatarStack users={members} max={4} size={26} /> : <Users size={16} />}
               <span className="hide-sm">{members.length} {members.length === 1 ? 'member' : 'members'}</span>
             </button>
@@ -149,6 +152,7 @@ export default function ProjectView({ tab = 'main' }) {
         )}
       </div>
 
+      <ProjectMembersModal open={showMembers} onClose={() => setShowMembers(false)} project={project} users={users} />
       {isManager && <ProjectSettingsModal open={!!settings} initialTab={settings || 'details'} onClose={() => setSettings(null)} project={project} />}
     </div>
   );

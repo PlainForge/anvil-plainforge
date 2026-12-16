@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { addDoc, collection, doc, getDocs, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore';
-import { Film, FolderOpen, Image as ImageIcon, Trash2 } from 'lucide-react';
+import { CloudUpload, Film, FolderOpen, Image as ImageIcon, Trash2, X } from 'lucide-react';
+import { useDriveUpload } from '../hooks/useDriveUpload';
 import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -24,6 +25,21 @@ export default function ItemFormModal({ open, onClose, project, item, onDeleted 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [browsing, setBrowsing] = useState(false);
   const hasFolder = !!driveFolderId(project.driveFolder);
+  const upload = useDriveUpload(project.id);
+  const fileRef = useRef(null);
+
+  const uploadFile = async (file) => {
+    if (!file) return;
+    if (!/^(video|image)\//.test(file.type)) {
+      toast.error('Choose a video or an image.');
+      return;
+    }
+    const done = await upload.start(file);
+    if (done) {
+      pickFromDrive({ link: done.link, name: done.name, kind: done.mimeType.startsWith('image/') ? 'image' : 'video' });
+      toast.success('Uploaded to the Drive folder');
+    }
+  };
 
   const pickFromDrive = ({ link, name, kind }) => {
     setForm((f) => ({ ...f, driveLink: link, kind, title: f.title.trim() ? f.title : name.replace(/\.[^.]+$/, '').slice(0, 140) }));
@@ -32,6 +48,7 @@ export default function ItemFormModal({ open, onClose, project, item, onDeleted 
 
   useEffect(() => {
     if (open) setForm(item ? { ...empty, ...item } : empty);
+    if (!open) upload.cancel();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -109,7 +126,7 @@ export default function ItemFormModal({ open, onClose, project, item, onDeleted 
             <button className="btn btn-ghost" onClick={onClose}>
               Cancel
             </button>
-            <button className="btn btn-primary" onClick={save} disabled={saving || !form.title.trim() || !form.driveLink.trim() || linkInvalid}>
+            <button className="btn btn-primary" onClick={save} disabled={saving || upload.uploading || !form.title.trim() || !form.driveLink.trim() || linkInvalid}>
               {saving ? 'Saving…' : item ? 'Save changes' : 'Add'}
             </button>
           </>
@@ -142,11 +159,47 @@ export default function ItemFormModal({ open, onClose, project, item, onDeleted 
               <span className="label label-row">
                 Google Drive link
                 {hasFolder && (
-                  <button type="button" className="btn btn-soft sm" onClick={() => setBrowsing(true)}>
-                    <FolderOpen size={14} /> Choose from folder
-                  </button>
+                  <span className="row-actions">
+                    <button type="button" className="btn btn-soft sm" onClick={() => fileRef.current?.click()} disabled={upload.uploading} data-tip="Upload a video or image from this device into the project's Drive folder">
+                      <CloudUpload size={14} /> Upload
+                    </button>
+                    <button type="button" className="btn btn-soft sm" onClick={() => setBrowsing(true)} disabled={upload.uploading}>
+                      <FolderOpen size={14} /> Choose from folder
+                    </button>
+                  </span>
                 )}
               </span>
+              {hasFolder && (
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept="video/*,image/*"
+                  hidden
+                  onChange={(e) => {
+                    uploadFile(e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
+                />
+              )}
+              {upload.state && (
+                <div className={`upload-progress ${upload.state.error ? 'failed' : ''}`} role="status">
+                  <CloudUpload size={16} />
+                  <span className="grow min0">
+                    <span className="upload-name">{upload.state.error ? `Couldn't upload ${upload.state.name}` : `Uploading ${upload.state.name}`}</span>
+                    {upload.state.error ? (
+                      <span className="small upload-error">{upload.state.error}</span>
+                    ) : (
+                      <span className="upload-bar">
+                        <span style={{ width: `${Math.max(2, (upload.state.sent / upload.state.size) * 100)}%` }} />
+                      </span>
+                    )}
+                  </span>
+                  {!upload.state.error && <span className="small muted">{Math.floor((upload.state.sent / upload.state.size) * 100)}%</span>}
+                  <button type="button" className="btn-icon sm" onClick={upload.state.error ? upload.clear : upload.cancel} aria-label={upload.state.error ? 'Dismiss' : 'Cancel upload'} data-tip={upload.state.error ? 'Dismiss' : 'Cancel upload'}>
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
               <input className={`input ${linkInvalid ? 'invalid' : ''}`} type="url" value={form.driveLink} onChange={set('driveLink')} placeholder="https://drive.google.com/file/d/…/view" required aria-label="Google Drive link" />
               {linkInvalid && <span className="field-error">That doesn't look like a Google Drive file link.</span>}
             </div>

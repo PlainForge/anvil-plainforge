@@ -145,7 +145,12 @@ service cloud.firestore {
         return (!('features' in request.resource.data)
             || (request.resource.data.features is map
               && request.resource.data.features.keys().hasOnly(['library', 'tasks', 'chat'])))
-          && (!('driveFolder' in request.resource.data) || isStr(request.resource.data.driveFolder, 0, 2000));
+          && (!('driveFolder' in request.resource.data) || isStr(request.resource.data.driveFolder, 0, 2000))
+          // Icon and color chosen for the navigation bar (keys of PROJECT_ICONS, a #rrggbb color, or '' for the default).
+          && (!('icon' in request.resource.data) || isStr(request.resource.data.icon, 0, 40))
+          && (!('color' in request.resource.data)
+            || request.resource.data.color == ''
+            || request.resource.data.color.matches('^#[0-9a-fA-F]{6}$'));
       }
       allow read: if active();
       allow create: if isManager()

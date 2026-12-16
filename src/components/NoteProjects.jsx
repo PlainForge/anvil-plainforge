@@ -3,13 +3,12 @@ import { createPortal } from 'react-dom';
 import { Link } from 'react-router';
 import { Check, FolderPlus, X } from 'lucide-react';
 import { useData } from '../context/DataContext';
-import { PROJECT_TYPES } from '../lib/constants';
+import ProjectIconBase from './ProjectIcon';
 
 export const MAX_NOTE_PROJECTS = 30;
 
 function ProjectIcon({ project, size = 13 }) {
-  const Icon = PROJECT_TYPES[project.type]?.icon;
-  return <span className={`side-icon note-project-icon type-${project.type}`}>{Icon && <Icon size={size} />}</span>;
+  return <ProjectIconBase project={project} size={size} className="note-project-icon" />;
 }
 
 /** Small project chip used in the notes list (not a link, since the list row is already one). */

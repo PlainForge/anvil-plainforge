@@ -244,6 +244,15 @@ describe('custom projects', () => {
     allowed(addDoc(collection(co.db, 'projects'), { type: 'custom', name: 'Custom', members: [], features: { tasks: true, library: false, chat: true }, createdBy: 'u-co', createdAt: serverTimestamp() })));
   test('sections must be known ones', () =>
     denied(addDoc(collection(co.db, 'projects'), { type: 'custom', name: 'Bad', members: [], features: { admin: true }, createdBy: 'u-co' })));
+  test('managers choose an icon and a color; only #rrggbb colors', async () => {
+    const proj = doc(co.db, 'projects/p-site');
+    const base = { name: 'Studio Website', members: ['u-mi'] };
+    await allowed(updateDoc(proj, { ...base, icon: 'rocket', color: '#3b82f6' }));
+    await allowed(updateDoc(proj, { ...base, icon: '', color: '' }));
+    await denied(updateDoc(proj, { ...base, color: 'red; background: url(x)' }));
+    await denied(updateDoc(proj, { ...base, icon: 'x'.repeat(41) }));
+    await denied(updateDoc(doc(mi.db, 'projects/p-site'), { ...base, color: '#000000' }));
+  });
   test('unknown project types are refused', () => denied(addDoc(collection(co.db, 'projects'), { type: 'secret', name: 'x', members: [], createdBy: 'u-co' })));
 });
 
@@ -361,6 +370,18 @@ describe('cloud functions', () => {
     await assert.rejects(jo.call('controlWorkflowRun', { projectId: 'p-shorts', runId: 5, action: 'delete' }), (e) => /invalid-argument/.test(e.code));
     await assert.rejects(jo.call('getJobLog', { projectId: 'p-shorts', jobId: -1 }), (e) => /invalid-argument/.test(e.code));
   });
+  test('Drive uploads are for project members, into a linked folder, videos and images only', async () => {
+    const file = { name: 'clip.mp4', mimeType: 'video/mp4', size: 1000 };
+    await assert.rejects(ty.call('startDriveUpload', { projectId: 'p-shorts', ...file }), (e) => /permission-denied/.test(e.code));
+    await assert.rejects(jo.call('startDriveUpload', { projectId: 'p-shorts', ...file }), (e) => /failed-precondition/.test(e.code)); // no folder linked
+    await assert.rejects(jo.call('startDriveUpload', { projectId: 'p-shorts', ...file, mimeType: 'application/x-msdownload' }), (e) => /invalid-argument/.test(e.code));
+    await assert.rejects(jo.call('startDriveUpload', { projectId: 'p-shorts', ...file, size: 6 * 1024 ** 3 }), (e) => /invalid-argument/.test(e.code));
+    await assert.rejects(jo.call('uploadDriveChunk', { uploadId: 'nope', offset: 0, data: 'AAAA' }), (e) => /not-found/.test(e.code));
+    // Upload sessions are server-only.
+    await denied(getDocs(collection(jo.db, 'driveUploads')));
+  });
+  test('running Actions are only listed for project members', () =>
+    assert.rejects(ty.call('runningActions', { projectId: 'p-shorts' }), (e) => /permission-denied/.test(e.code)));
   test('only managers can run the GitHub sync check', () => denied(jo.call('githubSyncStatus', { projectId: 'p-obby' })));
   test('the GitHub webhook rejects unsigned requests', async () => {
     const res = await fetch(`http://127.0.0.1:5001/${PROJECT}/${REGION}/githubWebhook`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-github-event': 'issues' }, body: '{}' });

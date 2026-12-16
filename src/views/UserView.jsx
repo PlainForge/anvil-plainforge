@@ -18,16 +18,16 @@ import { ConfirmModal } from '../components/Modal';
 import { GitHubIcon } from '../components/Icons';
 import Chat from '../components/Chat';
 import SidePanel from '../components/SidePanel';
+import ProjectIcon from '../components/ProjectIcon';
 
 export function ProjectList({ projects, emptyText, canOpen }) {
   if (!projects.length) return <p className="muted">{emptyText}</p>;
   return (
     <div className="project-list">
       {projects.map((p) => {
-        const Icon = PROJECT_TYPES[p.type]?.icon;
         const content = (
           <>
-            <span className={`side-icon type-${p.type}`}>{Icon && <Icon size={16} />}</span>
+            <ProjectIcon project={p} />
             <span className="grow">
               <strong>{p.name}</strong>
               <span className="muted small block">{PROJECT_TYPES[p.type]?.label}</span>
@@ -194,10 +194,9 @@ export default function UserView() {
                     <div className="toggle-list">
                       {projects.map((p) => {
                         const on = (p.members || []).includes(target.id);
-                        const Icon = PROJECT_TYPES[p.type]?.icon;
                         return (
                           <label key={p.id} className="toggle-row">
-                            <span className={`side-icon type-${p.type}`}>{Icon && <Icon size={14} />}</span>
+                            <ProjectIcon project={p} size={14} />
                             <span className="grow">{p.name}</span>
                             <input type="checkbox" className="switch" checked={on} onChange={(e) => toggleProject(p, e.target.checked)} />
                           </label>

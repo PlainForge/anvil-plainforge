@@ -6,7 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
 import { useAllTasks } from '../hooks/useAllTasks';
 import { useMediaQuery } from '../hooks/useMediaQuery';
-import { PROJECT_TYPES, TASK_STATUSES, projectHas } from '../lib/constants';
+import { TASK_STATUSES, projectHas } from '../lib/constants';
 import { toDate } from '../lib/time';
 import ViewHeader from '../components/ViewHeader';
 import { AvatarStack } from '../components/Avatar';
@@ -16,6 +16,7 @@ import { NotificationActions, NotificationList } from '../components/Notificatio
 import { Spinner } from '../components/EmptyState';
 import { DueChip, GitHubChip, TaskNumber } from './TaskBoard';
 import { taskTag } from '../lib/tasks';
+import { projectIconOf, projectTint } from '../lib/projectLook';
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -67,7 +68,7 @@ function TaskCalendar({ tasks, projectById, loading }) {
       .filter(Boolean)
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((p) => {
-        const Icon = PROJECT_TYPES[p.type]?.icon;
+        const Icon = projectIconOf(p);
         return { value: p.id, label: p.name, icon: Icon ? <Icon size={15} /> : null };
       });
   }, [tasks, projectById]);
@@ -194,7 +195,7 @@ function TaskCalendar({ tasks, projectById, loading }) {
                 list.length > 0 && (
                   <span className="cal-dots">
                     {list.slice(0, 4).map((t) => (
-                      <span key={`${t.projectId}/${t.id}`} className={`cal-dot type-${projectById[t.projectId]?.type} ${chipStatus(t)}`} />
+                      <span key={`${t.projectId}/${t.id}`} className={`cal-dot ${projectTint(projectById[t.projectId]).className} ${chipStatus(t)}`} style={projectTint(projectById[t.projectId]).style} />
                     ))}
                   </span>
                 )
@@ -204,7 +205,8 @@ function TaskCalendar({ tasks, projectById, loading }) {
                     <button
                       type="button"
                       key={`${t.projectId}/${t.id}`}
-                      className={`cal-chip type-${projectById[t.projectId]?.type} ${chipStatus(t)}`}
+                      className={`cal-chip ${projectTint(projectById[t.projectId]).className} ${chipStatus(t)}`}
+                      style={projectTint(projectById[t.projectId]).style}
                       onClick={(e) => {
                         e.stopPropagation();
                         open(t);
@@ -243,7 +245,7 @@ function TaskCalendar({ tasks, projectById, loading }) {
 
 function OverviewTaskRow({ task, project, action }) {
   const s = TASK_STATUSES[task.status || 'todo'];
-  const Icon = PROJECT_TYPES[project?.type]?.icon;
+  const Icon = project ? projectIconOf(project) : null;
   return (
     <div className="ov-task">
       <Link to={`/projects/${task.projectId}/tasks/${task.id}`} className="ov-task-main">

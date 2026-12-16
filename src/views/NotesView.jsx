@@ -25,7 +25,7 @@ import { ConfirmModal } from '../components/Modal';
 import NoteToolbar from '../components/NoteToolbar';
 import NoteProjects, { NoteProjectTags } from '../components/NoteProjects';
 import Select from '../components/Select';
-import { PROJECT_TYPES } from '../lib/constants';
+import { projectIconOf } from '../lib/projectLook';
 
 const MAX_HTML = 290000;
 const SAVE_DELAY = 700;
@@ -124,7 +124,7 @@ export default function NotesView() {
                   { value: 'all', label: 'Any project' },
                   { divider: true },
                   ...linkedProjects.map((p) => {
-                    const Icon = PROJECT_TYPES[p.type]?.icon;
+                    const Icon = projectIconOf(p);
                     return { value: p.id, label: p.name, icon: Icon && <Icon size={15} /> };
                   }),
                 ]}

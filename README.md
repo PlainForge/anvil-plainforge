@@ -210,6 +210,19 @@ It needs one more App permission:
 
 In a content project (or a custom project with a library), *Project settings → Google Drive folder* takes a link to a shared folder. "Add video" and "Add version" then have **Choose from folder**: a browser of that folder and its subfolders inside the app. **Upload in Drive** opens the folder to upload, and the list refreshes when you come back. The folder must be shared with the functions' service account as Viewer, as for in-app playback (see below).
 
+"Add video" also has **Upload**: pick a video or image (up to 5 GB) on the device, and the functions upload it into the linked folder in 4 MiB chunks, then fill in the link. The button is hidden when no folder is linked. Uploading needs more than playback:
+
+- The folder must be in a **shared drive**. A service account has no storage of its own, so it can't create files in someone's My Drive.
+- Add the service account `<PROJECT_NUMBER>-compute@developer.gserviceaccount.com` to that shared drive (or the folder) as **Contributor** or higher. Viewer is not enough.
+
+If either is missing, the upload fails with a message that says which one.
+
+## Project look and hover card
+
+Owners, co-owners and project managers can pick a project's icon and color in *Project settings → Details*. The color tints the project's row in the navigation bar and its icon everywhere in the app.
+
+Hovering a project in the navigation bar shows its To do / In progress / Completed counts, GitHub Actions runs that are running now, unread notifications, and how many members are online. Projects with unread notifications also get a bell badge. The Members list shows the owners and co-owners, who are in every project, above the contributors.
+
 ## Always on the latest version
 
 Every build writes `/version.json`. When the app is opened or comes back to the foreground (iOS home-screen apps resume from memory instead of reloading), it checks that file and reloads if a newer build has been deployed.

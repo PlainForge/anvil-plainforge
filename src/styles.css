@@ -6735,3 +6735,250 @@ a.mention:hover,
 .due {
   white-space: nowrap;
 }
+
+/* ───────────────────────── Project colors ───────────────────────── */
+.has-pc {
+  background: color-mix(in srgb, var(--pc) 16%, transparent);
+  color: var(--pc);
+}
+.side-item.project-item.tinted.active {
+  background: color-mix(in srgb, var(--pc) 15%, transparent);
+}
+.side-item.project-item.tinted.active .side-label {
+  color: var(--text);
+}
+.look-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.look-preview {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.look-icons {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(34px, 1fr));
+  gap: 4px;
+}
+.look-icon {
+  display: grid;
+  place-items: center;
+  height: 34px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: none;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.look-icon:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.look-icon.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.look-colors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.look-swatch {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  color: #fff;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+}
+.look-swatch.on {
+  border-color: var(--surface);
+  box-shadow: 0 0 0 2px var(--text);
+}
+.look-swatch.default {
+  color: inherit;
+}
+
+/* ───────────────────────── Project members ───────────────────────── */
+.member-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 2px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.member-group-head + .muted {
+  margin-top: 0;
+}
+.member-list {
+  margin-bottom: 16px;
+}
+.member-row {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* ───────────────────────── Project hover card and notification badge ───────────────────────── */
+.side-notif {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  margin-left: auto;
+  padding: 0 6px;
+  height: 18px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: var(--on-accent, #fff);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.sidebar.collapsed .project-item {
+  position: relative;
+}
+.sidebar.collapsed .side-notif {
+  position: absolute;
+  top: 1px;
+  right: 6px;
+  width: 9px;
+  height: 9px;
+  padding: 0;
+  font-size: 0;
+  box-shadow: 0 0 0 2px var(--sidebar);
+}
+.sidebar.collapsed .side-notif svg {
+  display: none;
+}
+.project-card {
+  position: fixed;
+  z-index: 70;
+  width: 272px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+  pointer-events: none;
+  animation: fade-in 0.12s var(--ease);
+  font-size: 13px;
+}
+.project-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.project-card-head strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-card-tasks {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.project-card-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 7px 4px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  font-size: 11px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.project-card-stat strong {
+  display: grid;
+  place-items: center;
+  min-height: 21px;
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+}
+.project-card-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+}
+.project-card-row.running {
+  color: var(--warning);
+  font-weight: 600;
+}
+.project-card-row.notif {
+  color: var(--accent);
+  font-weight: 600;
+}
+.project-card-row .avatar-stack {
+  flex-shrink: 0;
+}
+.project-card-row .avatar-stack .avatar + .avatar {
+  margin-left: -4px;
+}
+.project-card-runs {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+/* ───────────────────────── Upload to Drive ───────────────────────── */
+.upload-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+  padding: 9px 10px 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+.upload-progress.failed {
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+  color: var(--danger);
+}
+.upload-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.upload-error {
+  display: block;
+  color: var(--danger);
+}
+.upload-bar {
+  display: block;
+  height: 5px;
+  margin-top: 6px;
+  border-radius: 3px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.upload-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.3s var(--ease);
+}

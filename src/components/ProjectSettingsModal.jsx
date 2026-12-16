@@ -1,7 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
-import { CircleCheck, CircleX, RefreshCw, Stethoscope, Trash2 } from 'lucide-react';
+import { Check, CircleCheck, CircleX, RefreshCw, Stethoscope, Trash2 } from 'lucide-react';
+import { PROJECT_TYPES } from '../lib/constants';
+import { isManagerRole } from '../lib/roles';
+import { PROJECT_COLORS, PROJECT_ICONS } from '../lib/projectLook';
+import ProjectIcon from './ProjectIcon';
+import { ProjectMemberGroups } from './ProjectMembers';
 import { formatRelative } from '../lib/time';
 import { callables, db } from '../firebase';
 import { useData } from '../context/DataContext';
@@ -31,6 +36,8 @@ export default function ProjectSettingsModal({ open, onClose, project, initialTa
         name: project.name || '',
         description: project.description || '',
         members: project.members || [],
+        icon: project.icon || '',
+        color: project.color || '',
         ...extraFormFrom(project),
       });
     }
@@ -41,6 +48,8 @@ export default function ProjectSettingsModal({ open, onClose, project, initialTa
   const linkedRepo = project.repoFullName || project.repo;
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const contributors = users.filter((u) => u.role === 'contributor');
+  const managers = users.filter((u) => isManagerRole(u.role) && !u.removed);
+  const TypeIcon = PROJECT_TYPES[project.type]?.icon;
 
   const save = async (e) => {
     e?.preventDefault();
@@ -51,6 +60,8 @@ export default function ProjectSettingsModal({ open, onClose, project, initialTa
         name: form.name.trim().slice(0, 80),
         description: form.description.trim().slice(0, 1000),
         members: form.members,
+        icon: form.icon || '',
+        color: form.color || '',
         updatedAt: serverTimestamp(),
         ...extraDataFrom(project.type, form),
       };
@@ -126,7 +137,7 @@ export default function ProjectSettingsModal({ open, onClose, project, initialTa
             { value: 'details', label: 'Details' },
             {
               value: 'members',
-              label: `Members (${form.members?.length ?? 0})`,
+              label: `Members (${managers.length + (form.members?.length ?? 0)})`,
             },
           ]}
         />
@@ -141,6 +152,35 @@ export default function ProjectSettingsModal({ open, onClose, project, initialTa
                 <span className="label">Short description</span>
                 <textarea className="input" rows={3} value={form.description || ''} onChange={set('description')} maxLength={1000} />
               </label>
+              <div className="field">
+                <span className="label">Icon and color</span>
+                <div className="look-picker">
+                  <div className="look-preview">
+                    <ProjectIcon project={{ ...project, icon: form.icon, color: form.color }} size={20} className="lg" />
+                    <span className="muted small">Shown in the navigation bar and across the app.</span>
+                  </div>
+                  <div className="look-icons" role="radiogroup" aria-label="Icon">
+                    <button type="button" role="radio" aria-checked={!form.icon || PROJECT_ICONS[form.icon] === TypeIcon} className={`look-icon ${!form.icon || PROJECT_ICONS[form.icon] === TypeIcon ? 'on' : ''}`} onClick={() => setForm((f) => ({ ...f, icon: '' }))} data-tip={`Default (${PROJECT_TYPES[project.type]?.label})`}>
+                      {TypeIcon && <TypeIcon size={16} />}
+                    </button>
+                    {Object.entries(PROJECT_ICONS).filter(([, Icon]) => Icon !== TypeIcon).map(([key, Icon]) => (
+                      <button key={key} type="button" role="radio" aria-checked={form.icon === key} aria-label={key} className={`look-icon ${form.icon === key ? 'on' : ''}`} onClick={() => setForm((f) => ({ ...f, icon: key }))}>
+                        <Icon size={16} />
+                      </button>
+                    ))}
+                  </div>
+                  <div className="look-colors" role="radiogroup" aria-label="Color">
+                    <button type="button" role="radio" aria-checked={!form.color} className={`look-swatch default type-${project.type} ${!form.color ? 'on' : ''}`} onClick={() => setForm((f) => ({ ...f, color: '' }))} data-tip="Default color">
+                      {!form.color && <Check size={13} strokeWidth={3} />}
+                    </button>
+                    {PROJECT_COLORS.map((c) => (
+                      <button key={c} type="button" role="radio" aria-checked={form.color === c} aria-label={c} className={`look-swatch ${form.color === c ? 'on' : ''}`} style={{ background: c }} onClick={() => setForm((f) => ({ ...f, color: c }))}>
+                        {form.color === c && <Check size={13} strokeWidth={3} />}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
               {form.features && <ProjectExtraFields type={project.type} form={form} setForm={setForm} />}
               {linkedRepo && (
                 <div className="manage-row sync-row">
@@ -197,7 +237,11 @@ export default function ProjectSettingsModal({ open, onClose, project, initialTa
             </form>
           ) : (
             <div className="mt">
-              <p className="muted small mb">Owners and co-owners can always open every project. Choose which contributors work on this one.</p>
+              <ProjectMemberGroups managers={managers} />
+              <h4 className="member-group-head">
+                Contributors <span className="count-pill">{form.members?.length ?? 0}</span>
+              </h4>
+              <p className="muted small mb">Choose which contributors work on this project.</p>
               <UserPicker
                 className="grow-list"
                 users={contributors}
