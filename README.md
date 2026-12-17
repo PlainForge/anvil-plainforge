@@ -240,6 +240,27 @@ Every build writes `/version.json`. When the app is opened or comes back to the 
 - **iOS:** open the site in Safari, then *Share → Add to Home Screen*. It runs full-screen. Sign-in uses a redirect in this mode, which is why the auth domain must be the domain the app is served from.
 - **Android:** Chrome menu → *Install app*.
 
+## Windows desktop app
+
+`desktop/` is an Electron app that opens the hosted web app in its own window. Its installer is built with electron-builder. It loads the live site, so every web deploy reaches desktop users without a reinstall. You only need to rebuild the installer to change the desktop shell itself.
+
+```bash
+cd desktop
+npm install
+npm start             # run it locally
+npm run dist          # build release/Anvil-Plainforge-Setup-<version>.exe
+npm run dist:portable # optional single .exe that runs without installing
+```
+
+- **Installer:** lets the user choose the install folder, and adds Start menu and desktop shortcuts. The app appears under *Apps → Installed apps* for uninstalling.
+- **Address:** `https://anvil.plain-forge.com`. To change it, edit `APP_URL` in `desktop/src/main.js` or set the `ANVIL_URL` environment variable. It must be the same domain as `VITE_FIREBASE_AUTH_DOMAIN`. The older domains are still treated as part of the app.
+- **Sign-in:** GitHub sign-in happens inside the main window, with a redirect instead of a popup.
+- **Links:** links outside the app open in the default browser.
+- **Window behaviour:** the window remembers its size and position. A second launch focuses the window that's already open.
+- **Offline:** an offline screen retries automatically.
+- **Signing:** the installer isn't code-signed, so Windows SmartScreen shows *Windows protected your PC* → *More info* → *Run anyway* the first time. To remove the warning, sign it with a code-signing certificate. electron-builder reads `CSC_LINK` and `CSC_KEY_PASSWORD`.
+- **Releases:** bump `version` in `desktop/package.json` for each new installer.
+
 ## Google Drive links
 
 Videos and images are links to files in the shared Google Drive.

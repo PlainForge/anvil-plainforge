@@ -17,6 +17,12 @@ const AuthContext = createContext(null);
 const isStandalone = () =>
   window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
 
+// The Windows desktop app (Electron) can lose the link between the sign-in popup and the
+// main window, so it signs in with a redirect in the main window instead.
+const isDesktopApp = () => /\bElectron\//.test(window.navigator.userAgent);
+
+const shouldSignInWithRedirect = () => isStandalone() || isDesktopApp();
+
 function makeProvider() {
   const provider = new GithubAuthProvider();
   provider.addScope('read:org');
@@ -133,7 +139,7 @@ export function AuthProvider({ children }) {
   const signIn = useCallback(async () => {
     setError(null);
     const provider = makeProvider();
-    if (isStandalone()) {
+    if (shouldSignInWithRedirect()) {
       setBusy(true);
       await signInWithRedirect(auth, provider);
       return;

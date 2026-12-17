@@ -14,3 +14,7 @@ ui-debug.log
 
 # Private keys (GitHub App key belongs in Firebase Secret Manager, never in git)
 *.pem
+
+# Desktop app
+desktop/node_modules
+desktop/release

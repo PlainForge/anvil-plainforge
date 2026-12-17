@@ -1,0 +1,50 @@
+{
+  "name": "anvil-plainforge-desktop",
+  "productName": "Anvil Plainforge",
+  "version": "0.1.0",
+  "description": "Windows desktop app for Anvil Plainforge",
+  "private": true,
+  "main": "src/main.js",
+  "author": "PlainForge",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis",
+    "dist:portable": "electron-builder --win portable"
+  },
+  "build": {
+    "appId": "com.plainforge.anvil",
+    "productName": "Anvil Plainforge",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "win": {
+      "icon": "build/icon.png",
+      "target": [
+        "nsis"
+      ],
+      "artifactName": "Anvil-Plainforge-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "Anvil-Plainforge-Portable-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Anvil Plainforge",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.8.0",
+    "electron-builder": "^26.18.0"
+  }
+}
